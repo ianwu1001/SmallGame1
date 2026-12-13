@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MONO BREAK — Minimalist Geometric Breakout</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="hud">
+        <div class="hud-brand">
+          <span class="brand-dot"></span>
+          <span class="brand-title">MONO BREAK</span>
+        </div>
+        <div class="hud-stats">
+          <div class="stat">
+            <span class="stat-label">STAGE</span>
+            <span class="stat-value" id="hud-stage">01</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">SCORE</span>
+            <span class="stat-value" id="hud-score">0000</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">COMBO</span>
+            <span class="stat-value" id="hud-combo">×1</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">SPEED</span>
+            <span class="stat-value" id="hud-speed">1.0×</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">LIVES</span>
+            <div class="lives-dots" id="hud-lives"></div>
+          </div>
+        </div>
+        <div class="hud-actions">
+          <button class="icon-btn" id="btn-sound" title="切換音效 (M)">SOUND ON</button>
+          <button class="icon-btn" id="btn-pause" title="暫停 (P / ESC)">PAUSE</button>
+        </div>
+      </header>
+
+      <main class="stage-shell">
+        <canvas id="game-canvas"></canvas>
+
+        <!-- 覆蓋層：開始 / 暫停 / 過關 / 結束 -->
+        <div class="overlay" id="overlay">
+          <div class="overlay-card">
+            <p class="overlay-kicker" id="overlay-kicker">MINIMALIST ARCADE</p>
+            <h1 class="overlay-title" id="overlay-title">MONO BREAK</h1>
+            <p class="overlay-desc" id="overlay-desc">
+              移動滑鼠或使用 ← → / A D 控制檔板，按空白鍵或點擊發球。
+            </p>
+            <div class="overlay-actions">
+              <button class="primary-btn" id="overlay-primary-btn">START GAME</button>
+              <button class="secondary-btn hidden" id="overlay-secondary-btn">RESTART</button>
+            </div>
+            <p class="overlay-hint" id="overlay-hint">SPACE 發球 · P 暫停 · M 靜音</p>
+          </div>
+        </div>
+      </main>
+
+      <footer class="footer-bar">
+        <div class="buff-strip">
+          <span class="buff-strip-label">GLOBAL SKILLS</span>
+          <span class="buff-pill" id="buff-pierce">PIERCE +0</span>
+          <span class="buff-pill" id="buff-spread">SPREAD ×1</span>
+          <span class="buff-pill" id="buff-burst">BURST ×1</span>
+        </div>
+        <div class="stage-meta-strip" id="stage-modifiers">
+          <span class="threat-badge" id="hud-threat">THREAT 10</span>
+        </div>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
