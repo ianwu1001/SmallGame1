@@ -1,19 +1,38 @@
-import { DIRECTOR_CONFIG, type ArenaModifierId } from '../config/directorConfig';
+import {
+  DIRECTOR_CONFIG,
+  type ArenaModifierId,
+  type HazardBrickId,
+} from '../config/directorConfig';
 import { GAME_CONFIG } from '../config/gameConfig';
 import type { BrickColorKey } from '../config/theme';
+import type {
+  HazardLevelMap,
+  ModifierLevelMap,
+  UnlockRollAward,
+} from '../core/types';
 import { Brick, type BrickKind } from '../entities/Brick';
+
+export interface GenerateStageInput {
+  stageNumber: number;
+  challengeLevel: number;
+  modifierLevels: ModifierLevelMap;
+  hazardLevels: HazardLevelMap;
+}
 
 export interface GeneratedStage {
   stageNumber: number;
   name: string;
   subtitle: string;
-  difficultyScore: number;
+  challengeLevel: number;
+  spentDifficulty: number;
   maxBrickHp: number;
-  modifiers: ArenaModifierId[];
+  modifierLevels: ModifierLevelMap;
+  hazardLevels: HazardLevelMap;
   bricks: Brick[];
   mysteryCount: number;
   indestructibleCount: number;
   bombCount: number;
+  hazardCounts: Partial<Record<HazardBrickId, number>>;
 }
 
 interface CellBlueprint {
@@ -22,6 +41,7 @@ interface CellBlueprint {
   color: BrickColorKey;
   hp: number;
   kind: BrickKind;
+  hazardLevel: number;
   score: number;
 }
 
@@ -75,7 +95,6 @@ const SILHOUETTES: SilhouetteSpec[] = [
         Array.from({ length: cols }, (_, c) => {
           const mid = (cols - 1) / 2;
           const dist = Math.abs(c - mid);
-          // 中央寬走廊，只在上層有空中連橋
           if (dist < 1.6 && (r < 2 || r > 5)) return false;
           return true;
         })
@@ -124,48 +143,124 @@ const SILHOUETTES: SilhouetteSpec[] = [
 ];
 
 /**
- * 無限關卡動態導演（Procedural Difficulty Director）
- * 每次開關都依關卡編號的難度配額，隨機組合建築輪廓、動態場地機關、
- * 不可破壞鋼牆（<=10%）、連鎖炸藥磚、無上限重裝血量磚與遞減的 ? 技能磚。
+ * v0.2 無限關卡動態導演（Procedural Difficulty Director）
+ * - 每 3 關永久解鎖／疊層：1 場地機關 + 1 惡劣磚塊（第 3 關必為 倒數下壓 + 不可破壞磚）
+ * - 挑戰等級採指數乘法成長（前一關 × 1.5 ~ 2.0）
+ * - 場地機關與所有磚塊共用同一份挑戰等級預算
  */
 export class LevelDirector {
   private lastSilhouetteIdx = -1;
 
-  public generateStage(stageNumber: number): GeneratedStage {
-    const targetDifficulty = DIRECTOR_CONFIG.getTargetDifficulty(stageNumber);
-    let remainingBudget = targetDifficulty;
-    let spentDifficulty = 0;
+  /**
+   * 檢查該關是否觸發每 3 關的雙軌抽取（Stage 3, 6, 9, ...）
+   */
+  public rollStageUnlocks(
+    stageNumber: number,
+    currentModifiers: ModifierLevelMap,
+    currentHazards: HazardLevelMap
+  ): UnlockRollAward | null {
+    if (stageNumber < DIRECTOR_CONFIG.unlockEveryNStages) return null;
+    if (stageNumber % DIRECTOR_CONFIG.unlockEveryNStages !== 0) return null;
 
-    // 1. 決定本關格數規模（14~19 層，高壓下壓關略微留出更多下方空間）
-    const cols = 14;
-    const rows = Math.min(19, 14 + Math.min(5, Math.floor((stageNumber - 1) / 2)));
-
-    // 2. 抽取動態場地機關（踩機制消耗難度配額）
-    const modifiers = this.rollModifiers(stageNumber, remainingBudget);
-    for (const modId of modifiers) {
-      const cost = DIRECTOR_CONFIG.modifiers[modId].difficultyCost;
-      remainingBudget = Math.max(0, remainingBudget - cost);
-      spentDifficulty += cost;
+    // 第 3 關固定解鎖：倒數下壓 Lv.1 ＋ 不可破壞磚 Lv.1
+    if (stageNumber === DIRECTOR_CONFIG.unlockEveryNStages) {
+      const prevPress = currentModifiers.pressing_wall ?? 0;
+      const prevSteel = currentHazards.indestructible ?? 0;
+      return {
+        stageNumber,
+        modifierUnlock: {
+          id: 'pressing_wall',
+          prevLevel: prevPress,
+          newLevel: Math.min(DIRECTOR_CONFIG.modifiers.pressing_wall.maxLevel, prevPress + 1),
+        },
+        hazardUnlock: {
+          id: 'indestructible',
+          prevLevel: prevSteel,
+          newLevel: Math.min(DIRECTOR_CONFIG.hazards.indestructible.maxLevel, prevSteel + 1),
+        },
+      };
     }
 
-    // 3. 隨機挑選建築輪廓並建置初始方塊網格
+    // 第 6、9、12... 關：從尚未滿層的場地機關與惡劣磚池各隨機抽 1 層
+    const availableMods = (Object.keys(DIRECTOR_CONFIG.modifiers) as ArenaModifierId[]).filter(
+      (id) => (currentModifiers[id] ?? 0) < DIRECTOR_CONFIG.modifiers[id].maxLevel
+    );
+    const availableHazards = (Object.keys(DIRECTOR_CONFIG.hazards) as HazardBrickId[]).filter(
+      (id) => (currentHazards[id] ?? 0) < DIRECTOR_CONFIG.hazards[id].maxLevel
+    );
+
+    if (availableMods.length === 0 && availableHazards.length === 0) {
+      return null;
+    }
+
+    const pickedMod =
+      availableMods.length > 0
+        ? availableMods[Math.floor(Math.random() * availableMods.length)]
+        : null;
+    const pickedHazard =
+      availableHazards.length > 0
+        ? availableHazards[Math.floor(Math.random() * availableHazards.length)]
+        : null;
+
+    return {
+      stageNumber,
+      modifierUnlock: pickedMod
+        ? {
+            id: pickedMod,
+            prevLevel: currentModifiers[pickedMod] ?? 0,
+            newLevel: (currentModifiers[pickedMod] ?? 0) + 1,
+          }
+        : null,
+      hazardUnlock: pickedHazard
+        ? {
+            id: pickedHazard,
+            prevLevel: currentHazards[pickedHazard] ?? 0,
+            newLevel: (currentHazards[pickedHazard] ?? 0) + 1,
+          }
+        : null,
+    };
+  }
+
+  public cloneStageBricks(stage: GeneratedStage): Brick[] {
+    return stage.bricks.map((b) => b.cloneFresh());
+  }
+
+  public generateStage(input: GenerateStageInput): GeneratedStage {
+    const { stageNumber, challengeLevel } = input;
+    const modifierLevels: ModifierLevelMap = { ...input.modifierLevels };
+    const hazardLevels: HazardLevelMap = { ...input.hazardLevels };
+
+    let remainingBudget = challengeLevel;
+    let spentDifficulty = 0;
+
+    // 1. 扣除所有已繼承場地機關的共用預算（每層難度翻倍；巡邏護盾難度 0）
+    const activeModIds = (Object.keys(modifierLevels) as ArenaModifierId[]).filter(
+      (id) => (modifierLevels[id] ?? 0) > 0
+    );
+    for (const id of activeModIds) {
+      const lv = modifierLevels[id] ?? 0;
+      const cost = DIRECTOR_CONFIG.getModifierCost(id, lv);
+      spentDifficulty += cost;
+      remainingBudget = Math.max(0, remainingBudget - cost);
+    }
+
+    // 2. 建置建築輪廓（14~19 層 × 14 欄）
+    const cols = 14;
+    const rows = Math.min(19, 14 + Math.min(5, Math.floor((stageNumber - 1) / 2)));
     const silhouette = this.pickSilhouette(stageNumber);
     const mask = silhouette.buildMask(rows, cols);
 
-    // 若抽到「移動方塊列」，挑出 3~5 列並將左右各縮 2 格留出平滑滑動軌道
+    // 移動方塊列：Lv.1=3 列、Lv.2=4 列、Lv.3=5 列
+    const shiftLevel = modifierLevels.moving_bricks ?? 0;
     const movingRows = new Set<number>();
-    if (modifiers.includes('moving_bricks')) {
-      const desiredMoving = Math.min(5, 3 + Math.floor(stageNumber / 4));
+    if (shiftLevel > 0) {
+      const desiredMoving = Math.min(rows - 2, shiftLevel + 2);
       const rowCandidates = Array.from({ length: rows - 1 }, (_, i) => i);
       this.shuffle(rowCandidates);
       for (const r of rowCandidates.slice(0, desiredMoving)) {
         movingRows.add(r);
         for (let c = 0; c < cols; c++) {
-          if (c < 2 || c >= cols - 2) {
-            mask[r][c] = false;
-          } else {
-            mask[r][c] = true;
-          }
+          mask[r][c] = c >= 2 && c < cols - 2;
         }
       }
     }
@@ -181,6 +276,7 @@ export class LevelDirector {
           color: bandColor,
           hp: 1,
           kind: 'normal',
+          hazardLevel: 1,
           score: 100 + (rows - r) * 5,
         });
       }
@@ -188,15 +284,7 @@ export class LevelDirector {
 
     const totalCells = cells.length;
     const maxRowIndex = Math.max(...cells.map((c) => c.rIdx));
-
-    // 4. 先從剩餘預算中隨機配置「不可破壞鋼牆 #」（每塊 +1 難度，嚴格 <= 10%，且不封死任何一列）
-    let indestructibleCount = 0;
-    const maxIndestructibleTotal = Math.floor(totalCells * DIRECTOR_CONFIG.maxIndestructibleRatio);
-    const steelShare = stageNumber === 1 ? 0.12 : 0.16 + Math.random() * 0.18;
-    const steelBudgetCap = Math.min(
-      maxIndestructibleTotal,
-      Math.floor((remainingBudget * steelShare) / DIRECTOR_CONFIG.difficultyCost.indestructible)
-    );
+    const hazardCounts: Partial<Record<HazardBrickId, number>> = {};
 
     const rowTotalCounts = new Map<number, number>();
     const rowSteelCounts = new Map<number, number>();
@@ -204,40 +292,123 @@ export class LevelDirector {
       rowTotalCounts.set(cell.rIdx, (rowTotalCounts.get(cell.rIdx) ?? 0) + 1);
     }
 
-    const steelCandidates = cells
-      .map((cell, idx) => ({ cell, idx }))
-      .filter(({ cell }) => cell.rIdx > 0 && cell.rIdx < maxRowIndex && !movingRows.has(cell.rIdx));
-    this.shuffle(steelCandidates);
-
-    for (const { cell } of steelCandidates) {
-      if (indestructibleCount >= steelBudgetCap) break;
-      if (remainingBudget < DIRECTOR_CONFIG.difficultyCost.indestructible) break;
-
-      const rowTot = rowTotalCounts.get(cell.rIdx) ?? 1;
-      const rowSteel = rowSteelCounts.get(cell.rIdx) ?? 0;
-      const maxForRow = Math.max(1, Math.floor(rowTot * DIRECTOR_CONFIG.maxIndestructiblePerRowRatio));
-      if (rowSteel >= maxForRow) continue;
-
-      cell.kind = 'indestructible';
-      cell.color = 'steel';
-      cell.hp = 999;
-      cell.score = 0;
-
-      indestructibleCount += 1;
-      rowSteelCounts.set(cell.rIdx, rowSteel + 1);
-      remainingBudget -= DIRECTOR_CONFIG.difficultyCost.indestructible;
-      spentDifficulty += DIRECTOR_CONFIG.difficultyCost.indestructible;
+    // 3. 共用剩餘預算：先在已解鎖的惡劣磚塊之間隨機輪抽配置（每種遵守各自層數上限與難度翻倍單價）
+    const activeHazards = (Object.keys(hazardLevels) as HazardBrickId[]).filter(
+      (id) => (hazardLevels[id] ?? 0) > 0
+    );
+    const hazardCaps = new Map<HazardBrickId, number>();
+    for (const hId of activeHazards) {
+      const lv = hazardLevels[hId] ?? 1;
+      const ratio = DIRECTOR_CONFIG.getHazardMaxRatio(hId, lv);
+      hazardCaps.set(hId, Math.floor(totalCells * ratio));
+      hazardCounts[hId] = 0;
     }
 
-    // 5. 剩餘難度配額全部投入「無上限多血量重裝磚」（3HP +1、5HP +2、高關無上限疊加）
-    const stageMaxHp = DIRECTOR_CONFIG.getMaxBrickHpForStage(stageNumber);
+    if (activeHazards.length > 0 && remainingBudget > 0) {
+      // 預留部分預算給重裝磚，其餘投入惡劣磚隨機抽選（但完全共用同一個池）
+      const hazardBudgetTarget = Math.max(
+        Math.min(remainingBudget, 15),
+        Math.floor(remainingBudget * (0.45 + Math.random() * 0.25))
+      );
+      let hazardSpent = 0;
+
+      const normalPool = cells.filter((c) => c.kind === 'normal');
+      this.shuffle(normalPool);
+
+      let cursor = 0;
+      let attempts = 0;
+      while (
+        hazardSpent < hazardBudgetTarget &&
+        remainingBudget > 0 &&
+        cursor < normalPool.length &&
+        attempts < 600
+      ) {
+        attempts += 1;
+        const affordableHazards = activeHazards.filter((hId) => {
+          const lv = hazardLevels[hId] ?? 1;
+          const cost = DIRECTOR_CONFIG.getHazardUnitCost(hId, lv);
+          const count = hazardCounts[hId] ?? 0;
+          const cap = hazardCaps.get(hId) ?? 0;
+          return cost <= remainingBudget && count < cap;
+        });
+
+        if (affordableHazards.length === 0) break;
+
+        const chosenId = affordableHazards[Math.floor(Math.random() * affordableHazards.length)];
+        const lv = hazardLevels[chosenId] ?? 1;
+        const cost = DIRECTOR_CONFIG.getHazardUnitCost(chosenId, lv);
+
+        // 找到一個合規的位置
+        let targetCell: CellBlueprint | null = null;
+        for (let k = cursor; k < normalPool.length; k++) {
+          const cand = normalPool[k];
+          if (cand.kind !== 'normal') continue;
+
+          if (chosenId === 'indestructible') {
+            if (cand.rIdx === 0 || cand.rIdx === maxRowIndex || movingRows.has(cand.rIdx)) {
+              continue;
+            }
+            const rowTot = rowTotalCounts.get(cand.rIdx) ?? 1;
+            const rowSteel = rowSteelCounts.get(cand.rIdx) ?? 0;
+            const maxForRow = Math.max(
+              1,
+              Math.floor(rowTot * DIRECTOR_CONFIG.maxIndestructiblePerRowRatio)
+            );
+            if (rowSteel >= maxForRow) continue;
+          }
+
+          targetCell = cand;
+          // 交換到 cursor 位置加速後續尋找
+          [normalPool[cursor], normalPool[k]] = [normalPool[k], normalPool[cursor]];
+          cursor += 1;
+          break;
+        }
+
+        if (!targetCell) {
+          // 此惡劣磚已無合法空位，設為已達上限避免死迴圈
+          hazardCaps.set(chosenId, hazardCounts[chosenId] ?? 0);
+          continue;
+        }
+
+        targetCell.kind = chosenId;
+        targetCell.hazardLevel = lv;
+        if (chosenId === 'indestructible') {
+          targetCell.color = 'steel';
+          targetCell.hp = 999;
+          targetCell.score = 0;
+          rowSteelCounts.set(targetCell.rIdx, (rowSteelCounts.get(targetCell.rIdx) ?? 0) + 1);
+        } else if (chosenId === 'shield_brick') {
+          targetCell.color = 'shield_brick';
+          targetCell.hp = Math.min(3, lv);
+          targetCell.score = 260 * lv;
+        } else if (chosenId === 'blackhole_brick') {
+          targetCell.color = 'blackhole_brick';
+          targetCell.hp = 1;
+          targetCell.score = 320 * lv;
+        } else if (chosenId === 'sacrifice_brick') {
+          targetCell.color = 'sacrifice_brick';
+          targetCell.hp = Math.min(3, lv);
+          targetCell.score = 350 * lv;
+        } else if (chosenId === 'warden_brick') {
+          targetCell.color = 'warden_brick';
+          targetCell.hp = Math.min(3, lv + 1);
+          targetCell.score = 300 * lv;
+        }
+
+        hazardCounts[chosenId] = (hazardCounts[chosenId] ?? 0) + 1;
+        hazardSpent += cost;
+        remainingBudget -= cost;
+        spentDifficulty += cost;
+      }
+    }
+
+    // 4. 剩餘挑戰預算全數投入「重裝多血量磚」（無上限成長）
+    const stageMaxHp = DIRECTOR_CONFIG.getMaxBrickHpForStage(stageNumber, challengeLevel);
     const hpPool = this.buildHpTierPool(stageMaxHp);
     const upgradable = cells.filter((c) => c.kind === 'normal');
     this.shuffle(upgradable);
 
     let actualMaxHp = 1;
-
-    // 第一輪：盡可能分散到不同磚塊上
     for (const cell of upgradable) {
       if (remainingBudget <= 0) break;
       const affordable = hpPool.filter(
@@ -257,17 +428,15 @@ export class LevelDirector {
       spentDifficulty += cost;
     }
 
-    // 第二輪：超高關卡如果還有超多難度預算，繼續把現有磚塊無上限強化上去！
-    let safetyLoops = 0;
-    while (remainingBudget >= 2 && upgradable.length > 0 && safetyLoops < 400) {
-      safetyLoops += 1;
+    // 超高挑戰等級第二輪無上限血量疊加
+    let boostLoops = 0;
+    while (remainingBudget >= 2 && upgradable.length > 0 && boostLoops < 600) {
+      boostLoops += 1;
       const cell = upgradable[Math.floor(Math.random() * upgradable.length)];
-      const addHp = Math.min(4, Math.max(2, Math.floor(stageNumber / 2)));
+      const addHp = Math.max(2, Math.floor(Math.sqrt(challengeLevel) * 0.4));
       const prevCost = DIRECTOR_CONFIG.getHpDifficultyCost(cell.hp);
       const nextHp = cell.hp + addHp;
-      const nextCost = DIRECTOR_CONFIG.getHpDifficultyCost(nextHp);
-      const deltaCost = Math.max(1, nextCost - prevCost);
-
+      const deltaCost = Math.max(1, DIRECTOR_CONFIG.getHpDifficultyCost(nextHp) - prevCost);
       if (deltaCost > remainingBudget) break;
 
       cell.hp = nextHp;
@@ -278,13 +447,16 @@ export class LevelDirector {
       spentDifficulty += deltaCost;
     }
 
-    // 6. 放置 3×3 連鎖炸藥磚（B）：佔總磚塊約 4.5% ~ 8.5%，創造解壓戰術突破口
+    // 5. 放置 3×3 炸藥連鎖磚（20% 超爽連鎖核爆；優先放低血一般磚，不夠再補其他一般磚）
     const bombRatio =
       DIRECTOR_CONFIG.bombRatioMin +
       Math.random() * (DIRECTOR_CONFIG.bombRatioMax - DIRECTOR_CONFIG.bombRatioMin);
     const targetBombs = Math.max(3, Math.round(totalCells * bombRatio));
-    const bombCandidates = cells.filter((c) => c.kind === 'normal' && c.hp <= 3);
-    this.shuffle(bombCandidates);
+    const lowHpNormal = cells.filter((c) => c.kind === 'normal' && c.hp <= 3);
+    const highHpNormal = cells.filter((c) => c.kind === 'normal' && c.hp > 3);
+    this.shuffle(lowHpNormal);
+    this.shuffle(highHpNormal);
+    const bombCandidates = [...lowHpNormal, ...highHpNormal];
 
     let bombCount = 0;
     for (const cell of bombCandidates.slice(0, targetBombs)) {
@@ -295,7 +467,7 @@ export class LevelDirector {
       bombCount += 1;
     }
 
-    // 7. 嚴格依遞減曲線放置 ? 神秘技能磚（Stage 1: 10%, Stage 2: 5%, Stage 3: 3%, Stage 4+: 0%）
+    // 6. 放置 ? 神秘技能磚（Stage 1: 10%, Stage 2: 5%, Stage 3: 3%, Stage 4+: 0%）
     const mysteryRatio = DIRECTOR_CONFIG.getMysteryRatio(stageNumber);
     const targetMystery = Math.round(totalCells * mysteryRatio);
     let mysteryCount = 0;
@@ -312,24 +484,22 @@ export class LevelDirector {
       }
     }
 
-    // 8. 將抽象藍圖實體化為實際座標與物理 Brick 陣列
+    // 7. 實體化 Brick 陣列
     const { sideMargin, gap, topOffset, maxHeight, maxAreaHeight } = GAME_CONFIG.bricks;
-    // 若有下壓牆，初始磚牆略高、留出更多垂直緩衝空間
-    const areaHeight = modifiers.includes('pressing_wall')
-      ? maxAreaHeight - 48
-      : maxAreaHeight;
+    const hasPress = (modifierLevels.pressing_wall ?? 0) > 0;
+    const areaHeight = hasPress ? maxAreaHeight - 48 : maxAreaHeight;
     const usableWidth = GAME_CONFIG.world.width - sideMargin * 2;
     const brickWidth = (usableWidth - gap * (cols - 1)) / cols;
     const fittedHeight = (areaHeight - gap * (rows - 1)) / rows;
     const brickHeight = Math.max(10, Math.min(maxHeight, fittedHeight));
 
-    // 為每個移動列預先指定一致的滑動速度與相位，確保同列方塊整齊同步滑動不互撞
     const rowMoveMeta = new Map<number, { range: number; speed: number; phase: number }>();
     let dirSign = 1;
+    const shiftSpeedBase = 1.0 + (shiftLevel - 1) * 0.45;
     for (const r of movingRows) {
       rowMoveMeta.set(r, {
         range: (brickWidth + gap) * 1.85,
-        speed: 1.05 + Math.random() * 0.55,
+        speed: shiftSpeedBase + Math.random() * 0.4,
         phase: dirSign > 0 ? 0 : Math.PI,
       });
       dirSign *= -1;
@@ -340,7 +510,7 @@ export class LevelDirector {
       const y = topOffset + cell.rIdx * (brickHeight + gap);
       const move = rowMoveMeta.get(cell.rIdx);
 
-      const brick = new Brick({
+      return new Brick({
         x,
         y,
         width: brickWidth,
@@ -349,63 +519,36 @@ export class LevelDirector {
         color: cell.color,
         score: cell.score,
         kind: cell.kind,
+        hazardLevel: cell.hazardLevel,
         rowIndex: cell.rIdx,
+        colIndex: cell.cIdx,
         moveRange: move?.range ?? 0,
         moveSpeed: move?.speed ?? 0,
         movePhase: move?.phase ?? 0,
+        spawnProgress: -0.02 * (cell.rIdx + cell.cIdx * 0.25),
       });
-      brick.spawnProgress = -0.02 * (cell.rIdx + cell.cIdx * 0.25);
-      return brick;
     });
 
-    const modLabels = modifiers.map((id) => DIRECTOR_CONFIG.modifiers[id].nameZh);
-    const modDesc =
-      modLabels.length > 0 ? `機關：${modLabels.join(' ＋ ')}` : '純粹熱身陣列（無場地機關）';
-    const mysteryDesc =
-      mysteryCount > 0 ? `? 技能磚 ${Math.round(mysteryRatio * 100)}%` : '無 ? 技能磚（純實戰驗收）';
+    const modLabels = activeModIds.map(
+      (id) => `${DIRECTOR_CONFIG.modifiers[id].nameZh} Lv.${modifierLevels[id]}`
+    );
+    const modDesc = modLabels.length > 0 ? modLabels.join(' · ') : '無場地機關（初始構築期）';
 
     return {
       stageNumber,
       name: silhouette.name,
-      subtitle: `${modDesc} · ${mysteryDesc} · 最高磚血 ${actualMaxHp} HP`,
-      difficultyScore: spentDifficulty,
+      subtitle: `${modDesc} · 最高磚血 ${actualMaxHp} HP`,
+      challengeLevel,
+      spentDifficulty,
       maxBrickHp: actualMaxHp,
-      modifiers,
+      modifierLevels,
+      hazardLevels,
       bricks,
       mysteryCount,
-      indestructibleCount,
+      indestructibleCount: hazardCounts.indestructible ?? 0,
       bombCount,
+      hazardCounts,
     };
-  }
-
-  private rollModifiers(stageNumber: number, budget: number): ArenaModifierId[] {
-    if (stageNumber <= 1) return [];
-
-    const eligible = (Object.keys(DIRECTOR_CONFIG.modifiers) as ArenaModifierId[]).filter(
-      (id) => DIRECTOR_CONFIG.modifiers[id].minStage <= stageNumber
-    );
-    this.shuffle(eligible);
-
-    // 隨關卡提高同時觸發的機關上限，但最多不把總預算吃超過 50%
-    const maxMods = stageNumber === 2 ? 1 : stageNumber === 3 ? 2 : Math.min(eligible.length, 3);
-    const maxModBudget = Math.floor(budget * 0.55);
-
-    const chosen: ArenaModifierId[] = [];
-    let modBudgetUsed = 0;
-
-    for (const id of eligible) {
-      if (chosen.length >= maxMods) break;
-      const cost = DIRECTOR_CONFIG.modifiers[id].difficultyCost;
-      if (modBudgetUsed + cost <= maxModBudget) {
-        // 第 2 關必抽 1 個；之後每個候選高機率抽入
-        if (chosen.length === 0 || Math.random() < 0.72) {
-          chosen.push(id);
-          modBudgetUsed += cost;
-        }
-      }
-    }
-
-    return chosen;
   }
 
   private pickSilhouette(stageNumber: number): SilhouetteSpec {
@@ -437,8 +580,7 @@ export class LevelDirector {
   }
 
   private pickWeightedHp(tiers: number[], stageNumber: number): number {
-    // 越後面關卡越偏向高血量層級
-    const bias = Math.min(0.85, 0.25 + stageNumber * 0.08);
+    const bias = Math.min(0.88, 0.25 + stageNumber * 0.08);
     const r = Math.pow(Math.random(), 1 - bias * 0.65);
     const idx = Math.min(tiers.length - 1, Math.floor(r * tiers.length));
     return tiers[idx];

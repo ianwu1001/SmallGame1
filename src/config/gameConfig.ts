@@ -11,6 +11,8 @@ export const GAME_CONFIG = {
 
   paddle: {
     width: 124,
+    widthGrowthMultiplier: 1.2, // 每次寬板技能 ×1.2
+    maxWidthRatioOfPlayfield: 0.3, // 上限為活動範圍 (800px) 的 30% = 240px
     height: 14,
     yOffsetFromBottom: 44,
     keyboardSpeed: 640, // px / sec
@@ -27,10 +29,24 @@ export const GAME_CONFIG = {
     speedGainPerBrick: 0,
     hitSpeedMultiplier: 1.2, // 同一條命內每次檔板擊球 ×1.2
     maxSpeedStacks: 5, // 最高疊 5 層 (1.2^5 ≈ 2.49×)
+    initialMaxBounces: 10, // 初始單次離板碰撞上限（碰檔板補滿，歸零防卡死自動消散）
+    bounceUpgradeStep: 3, // 每次撿到碰撞技能 +3 次
+    maxSpreadCount: 3, // 彈道上限訂為 3
+    maxBurstCount: 5, // 連發上限訂為 5
     launchSpreadDeg: 14, // 多彈道發射時每條軌跡的張角
     burstIntervalSec: 0.09, // 同軌跡連發時每波間隔（秒）
     maxActiveBalls: 80, // 同屏最大球數保護（兼顧超爽畫面與 60 FPS）
     trailLength: 14,
+  },
+
+  skills: {
+    ghostCooldownByLevel: [10, 9, 8, 7, 6] as readonly number[], // Lv.1~5 每 10/9/8/7/6 秒進入 1 秒幽靈狀態
+    ghostDurationSec: 1.0,
+    ghostMaxLevel: 5,
+    assassinateKillsByLevel: [50, 30, 20] as readonly number[], // 單命內每消滅 50/30/20 磚觸發 1 次暗殺
+    assassinateMaxLevel: 3,
+    silenceKillsByLevel: [50, 30, 20] as readonly number[], // 單命內每消滅 50/30/20 磚觸發 1 次沉默
+    silenceMaxLevel: 3,
   },
 
   bricks: {
@@ -51,9 +67,8 @@ export const GAME_CONFIG = {
   },
 
   powerUps: {
-    extraLifeDropChance: 0.2, // 一般磚塊打碎 20% 機率掉落 +1 生命
     fallSpeed: 155,
-    width: 44,
+    width: 46,
     height: 19,
   },
 

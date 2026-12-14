@@ -1,12 +1,13 @@
-import type { ArenaModifierId } from '../config/directorConfig';
+import { DIRECTOR_CONFIG } from '../config/directorConfig';
 import { GAME_CONFIG } from '../config/gameConfig';
 import type { EventBus } from '../core/EventBus';
+import type { ModifierLevelMap } from '../core/types';
 import type { Ball } from '../entities/Ball';
 import type { Brick } from '../entities/Brick';
 
 export interface ShieldBar {
-  x: number; // 中心 X
-  y: number; // 中心 Y
+  x: number;
+  y: number;
   width: number;
   height: number;
   phase: number;
@@ -20,10 +21,13 @@ export interface PortalNode {
   y: number;
   radius: number;
   color: string;
+  pairNumber: number; // 1, 2, 3 成對標示
   phase: number;
 }
 
 export interface PortalPair {
+  pairNumber: number;
+  color: string;
   a: PortalNode;
   b: PortalNode;
 }
@@ -37,25 +41,29 @@ interface PendingExplosion {
   delay: number;
 }
 
+const PORTAL_PAIR_STYLES = [
+  { color: '#4F748E', lowerXRatio: 0.22, upperXRatio: 0.78, lowerY: 406, upperY: 64 }, // Pair 1: 靜謐藍
+  { color: '#D96B52', lowerXRatio: 0.78, upperXRatio: 0.22, lowerY: 406, upperY: 64 }, // Pair 2: 暖陶橘
+  { color: '#7E6887', lowerXRatio: 0.5, upperXRatio: 0.5, lowerY: 420, upperY: 56 }, // Pair 3: 典雅紫
+] as const;
+
 /**
- * 動態場地機關與 3×3 連鎖炸藥爆破系統：
- * - moving_shield : 場中左右巡邏護盾（反彈球）
- * - portals       : 雙向幾何傳送門（將球瞬間傳送至場地另一端偷襲）
- * - pressing_wall : 倒數下壓牆（壓到警戒線扣 1 命並回彈安全高度）
- * - bomb chain    : 炸藥磚 3×3 範圍引爆＋延遲連鎖反應
+ * 動態場地機關 + 惡劣磚主動行為（護衛蓄力、祭品復活）+ 3×3 連鎖炸藥爆破系統
  */
 export class ArenaModifierSystem {
-  public activeModifiers: ArenaModifierId[] = [];
+  public modifierLevels: ModifierLevelMap = {};
   public shield: ShieldBar | null = null;
-  public portals: PortalPair | null = null;
+  public portals: PortalPair[] = [];
+  public pressLevel = 0;
   public pressEnabled = false;
-  public pressInterval = 7.5;
-  public pressTimer = 7.5;
+  public pressInterval = 8.0;
+  public pressTimer = 8.0;
   public readonly dangerLineY = 492;
 
   private bus: EventBus;
   private stageMaxHp = 3;
   private pendingExplosions: PendingExplosion[] = [];
+  private pendingSacrifices: Brick[] = [];
 
   constructor(bus: EventBus) {
     this.bus = bus;
@@ -64,25 +72,29 @@ export class ArenaModifierSystem {
       if (brick.isBomb) {
         this.queueBombExplosion(brick, 0.01);
       }
+      if (brick.isSacrificeBrick) {
+        this.pendingSacrifices.push(brick);
+      }
     });
   }
 
-  public configure(modifiers: ArenaModifierId[], stageNumber: number, stageMaxHp: number): void {
-    this.activeModifiers = [...modifiers];
+  public configure(modifierLevels: ModifierLevelMap, stageNumber: number, stageMaxHp: number): void {
+    this.modifierLevels = { ...modifierLevels };
     this.stageMaxHp = stageMaxHp;
     this.pendingExplosions = [];
+    this.pendingSacrifices = [];
 
     const { width } = GAME_CONFIG.world;
 
-    // 1. 巡邏護盾
-    if (modifiers.includes('moving_shield')) {
+    // 1. 中性巡邏護盾（難度 0、不疊加）
+    if ((modifierLevels.moving_shield ?? 0) > 0) {
       this.shield = {
         x: width / 2,
-        y: 432,
+        y: 440,
         width: 132,
         height: 11,
         phase: Math.random() * Math.PI * 2,
-        speed: 1.45 + Math.min(1.2, stageNumber * 0.08),
+        speed: 1.45 + Math.min(1.2, stageNumber * 0.06),
         range: width * 0.3,
         hitFlash: 0,
       };
@@ -90,64 +102,95 @@ export class ArenaModifierSystem {
       this.shield = null;
     }
 
-    // 2. 雙向傳送門（下場入口 ↔ 上場側翼出口）
-    if (modifiers.includes('portals')) {
-      const flip = Math.random() < 0.5;
-      const lowerX = flip ? width * 0.24 : width * 0.76;
-      const upperX = flip ? width * 0.78 : width * 0.22;
-      this.portals = {
+    // 2. 傳送門（Lv.1=1對、Lv.2=2對、Lv.3=3對，同對同色＋編號對應）
+    const portalCount = Math.min(3, Math.max(0, modifierLevels.portals ?? 0));
+    this.portals = [];
+    for (let i = 0; i < portalCount; i++) {
+      const style = PORTAL_PAIR_STYLES[i];
+      const pairNum = i + 1;
+      this.portals.push({
+        pairNumber: pairNum,
+        color: style.color,
         a: {
-          x: lowerX,
-          y: 404,
-          radius: 17,
-          color: '#4F748E',
-          phase: 0,
+          x: width * style.lowerXRatio,
+          y: style.lowerY,
+          radius: 16,
+          color: style.color,
+          pairNumber: pairNum,
+          phase: i * 1.1,
         },
         b: {
-          x: upperX,
-          y: 66,
-          radius: 17,
-          color: '#D96B52',
-          phase: Math.PI,
+          x: width * style.upperXRatio,
+          y: style.upperY,
+          radius: 16,
+          color: style.color,
+          pairNumber: pairNum,
+          phase: Math.PI + i * 1.1,
         },
-      };
-    } else {
-      this.portals = null;
+      });
     }
 
-    // 3. 倒數下壓牆
-    this.pressEnabled = modifiers.includes('pressing_wall');
-    this.pressInterval = Math.max(4.5, 8.0 - stageNumber * 0.25);
+    // 3. 倒數下壓牆（8.0s ~ 2.0s；Lv.3 過紅線直接損失所有生命）
+    this.pressLevel = Math.min(3, Math.max(0, modifierLevels.pressing_wall ?? 0));
+    this.pressEnabled = this.pressLevel > 0;
+    this.pressInterval = this.pressEnabled
+      ? DIRECTOR_CONFIG.getPressIntervalSec(this.pressLevel, stageNumber)
+      : 8.0;
     this.pressTimer = this.pressInterval;
   }
 
   public clearTransient(): void {
     this.pendingExplosions = [];
+    this.pendingSacrifices = [];
   }
 
   public update(
     dt: number,
     bricks: Brick[],
     onBrickBrokenScore: (brick: Brick) => { points: number; combo: number },
-    onWallBreach: () => void
+    onWallBreach: (instantKill: boolean) => void
   ): void {
-    // 1. 更新巡邏護盾位置
+    // 1. 巡邏護盾移動
     if (this.shield) {
       this.shield.phase += dt * this.shield.speed;
       this.shield.x = GAME_CONFIG.world.width / 2 + Math.sin(this.shield.phase) * this.shield.range;
       this.shield.hitFlash = Math.max(0, this.shield.hitFlash - dt * 5);
     }
 
-    // 2. 更新傳送門旋轉相位
-    if (this.portals) {
-      this.portals.a.phase += dt * 3.2;
-      this.portals.b.phase -= dt * 3.2;
+    // 2. 傳送門旋轉
+    for (const pair of this.portals) {
+      pair.a.phase += dt * 3.1;
+      pair.b.phase -= dt * 3.1;
     }
 
-    // 3. 處理延遲連鎖爆炸
+    // 3. 護衛磚蓄力：開局即蓄力，每 5/4/3 秒幫周圍 9 格活著的磚塊上 1 層免傷護盾
+    for (const brick of bricks) {
+      if (!brick.alive || !brick.isWardenBrick) continue;
+      brick.wardenTimer += dt;
+      if (brick.wardenTimer >= brick.wardenInterval) {
+        brick.wardenTimer -= brick.wardenInterval;
+        const shieldedCount = this.castWardenShield(brick, bricks);
+        if (shieldedCount > 0) {
+          this.bus.emit('WARDEN_CAST', { brick, shieldedCount });
+        }
+      }
+    }
+
+    // 4. 祭品磚復活：打碎後復活周圍 9 格已死磚塊（不復活其他祭品磚、? 磚、黑洞磚、鋼牆）
+    if (this.pendingSacrifices.length > 0) {
+      const queue = this.pendingSacrifices.splice(0, this.pendingSacrifices.length);
+      for (const sac of queue) {
+        const revivedCount = this.triggerSacrificeRevive(sac, bricks);
+        if (revivedCount > 0) {
+          this.bus.emit('SACRIFICE_REVIVED', { brick: sac, revivedCount });
+        }
+      }
+    }
+
+    // 5. 連鎖炸藥爆破
     this.processExplosions(dt, bricks, onBrickBrokenScore);
 
-    // 4. 更新倒數下壓牆
+    // 6. 倒數下壓牆
     if (this.pressEnabled) {
       this.pressTimer -= dt;
       if (this.pressTimer <= 0) {
@@ -161,31 +204,32 @@ export class ArenaModifierSystem {
         this.bus.emit('WALL_PRESSED', { stepY });
       }
 
-      // 檢查是否有可破壞磚塊越過警戒線
       const breached = bricks.some(
         (b) => b.alive && !b.indestructible && b.bottom >= this.dangerLineY
       );
       if (breached) {
-        // 整面牆回彈 4 格高度，並通知主引擎扣 1 條命（不直接秒殺，保留多命價值）
-        for (const brick of bricks) {
-          if (brick.alive) {
-            brick.shiftDown(-68);
+        const instantKill = this.pressLevel >= 3;
+        if (!instantKill) {
+          for (const brick of bricks) {
+            if (brick.alive) {
+              brick.shiftDown(-68);
+            }
           }
+          this.pressTimer = this.pressInterval;
         }
-        this.pressTimer = this.pressInterval;
-        onWallBreach();
+        onWallBreach(instantKill);
       }
     }
   }
 
   /**
-   * 處理單顆球與巡邏護盾、雙向傳送門的互動（於物理子步內呼叫）
+   * 回傳 true 表示球撞擊巡邏護盾後碰撞次數歸零消散
    */
-  public resolveBallInteractions(ball: Ball): void {
-    if (ball.stuckToPaddle) return;
+  public resolveBallInteractions(ball: Ball, ghostActive = false): boolean {
+    if (ball.stuckToPaddle) return false;
 
-    // 1. 巡邏護盾反彈
-    if (this.shield) {
+    // 1. 巡邏護盾反彈（幽靈狀態下直接穿過巡邏護盾！）
+    if (this.shield && !ghostActive) {
       const s = this.shield;
       const rx = s.x - s.width / 2;
       const ry = s.y - s.height / 2;
@@ -212,21 +256,74 @@ export class ArenaModifierSystem {
 
         s.hitFlash = 1;
         this.bus.emit('SHIELD_HIT', { x: ball.x, y: ball.y });
+        if (ball.consumeBounce()) {
+          this.bus.emit('BALL_EXPIRED', { x: ball.x, y: ball.y });
+          return true;
+        }
       }
     }
 
-    // 2. 雙向傳送門（冷卻時間避免反覆彈回）
-    if (this.portals && ball.portalCooldown <= 0) {
-      const { a, b } = this.portals;
-      const distA = Math.hypot(ball.x - a.x, ball.y - a.y);
-      const distB = Math.hypot(ball.x - b.x, ball.y - b.y);
-
-      if (distA <= a.radius + ball.radius * 0.65) {
-        this.warpBall(ball, a, b);
-      } else if (distB <= b.radius + ball.radius * 0.65) {
-        this.warpBall(ball, b, a);
+    // 2. 多對同色雙向傳送門
+    if (this.portals.length > 0 && ball.portalCooldown <= 0) {
+      for (const pair of this.portals) {
+        const distA = Math.hypot(ball.x - pair.a.x, ball.y - pair.a.y);
+        if (distA <= pair.a.radius + ball.radius * 0.65) {
+          this.warpBall(ball, pair.a, pair.b);
+          break;
+        }
+        const distB = Math.hypot(ball.x - pair.b.x, ball.y - pair.b.y);
+        if (distB <= pair.b.radius + ball.radius * 0.65) {
+          this.warpBall(ball, pair.b, pair.a);
+          break;
+        }
       }
     }
+
+    return false;
+  }
+
+  private castWardenShield(warden: Brick, bricks: Brick[]): number {
+    let count = 0;
+    for (const other of bricks) {
+      if (!other.alive || other === warden) continue;
+      if (other.indestructible || other.blackholeActive) continue;
+
+      const dr = Math.abs(other.rowIndex - warden.rowIndex);
+      const dc = Math.abs(other.colIndex - warden.colIndex);
+      if (dr <= 1 && dc <= 1) {
+        if (other.wardShields < 1) {
+          other.wardShields = 1;
+          other.scalePop = 1.08;
+          count += 1;
+        }
+      }
+    }
+    return count;
+  }
+
+  private triggerSacrificeRevive(sacrifice: Brick, bricks: Brick[]): number {
+    let revived = 0;
+    const grantWard = sacrifice.hazardLevel >= 2;
+    for (const other of bricks) {
+      if (other.alive || other === sacrifice) continue;
+      // 防無限互復活死循環與防無限刷技能：不復活其他祭品磚、? 磚、黑洞磚與鋼牆
+      if (
+        other.isSacrificeBrick ||
+        other.isMystery ||
+        other.indestructible ||
+        other.isBlackholeBrick
+      ) {
+        continue;
+      }
+
+      const dr = Math.abs(other.rowIndex - sacrifice.rowIndex);
+      const dc = Math.abs(other.colIndex - sacrifice.colIndex);
+      if (dr <= 1 && dc <= 1) {
+        other.revive(grantWard);
+        revived += 1;
+      }
+    }
+    return revived;
   }
 
   private warpBall(ball: Ball, from: PortalNode, to: PortalNode): void {
@@ -239,11 +336,11 @@ export class ArenaModifierSystem {
       fromY: from.y,
       toX: to.x,
       toY: to.y,
+      color: from.color,
     });
   }
 
   private queueBombExplosion(brick: Brick, delay: number): void {
-    // 涵蓋精準 3×3 鄰近磚塊範圍
     const radiusX = brick.width * 1.48 + GAME_CONFIG.bricks.gap;
     const radiusY = brick.height * 1.65 + GAME_CONFIG.bricks.gap;
     const damage = Math.max(3, Math.ceil(this.stageMaxHp * 0.55));
@@ -283,22 +380,27 @@ export class ArenaModifierSystem {
         const dy = Math.abs(target.centerY - exp.y);
         if (dx > exp.radiusX || dy > exp.radiusY) continue;
 
-        if (target.indestructible) {
-          target.takeDamage(1); // 僅觸發金屬閃爍
+        const wasBomb = target.isBomb;
+        const hitRes = target.applyHit(exp.damage, true);
+
+        if (hitRes === 'shield_activated') {
+          this.bus.emit('SHIELD_BRICK_ACTIVATED', { brick: target });
           continue;
         }
-
-        const wasBomb = target.isBomb;
-        const destroyed = target.takeDamage(exp.damage);
-        if (destroyed) {
+        if (hitRes === 'blackhole_activated') {
+          this.bus.emit('BLACKHOLE_ACTIVATED', { brick: target });
+          continue;
+        }
+        if (hitRes === 'ward_blocked') {
+          this.bus.emit('WARD_BLOCKED', { brick: target });
+          continue;
+        }
+        if (hitRes === 'destroyed') {
           const { points, combo } = onBrickBrokenScore(target);
-          // 連鎖炸藥磚以微延遲繼續向外爆破，視覺與聽覺超解壓！
           if (wasBomb) {
             this.queueBombExplosion(target, 0.06);
-          }
-          // 注意：為避免 constructor 的 BRICK_BROKEN 再次排入重複爆炸，這裡僅讓非炸藥磚透過事件掉寶／計分，
-          // 炸藥磚本身也送出事件但不重排（已在上方排好連鎖）
-          if (!wasBomb) {
+            this.bus.emit('SCORE_CHANGED', { score: points, combo });
+          } else {
             this.bus.emit('BRICK_BROKEN', {
               brick: target,
               ball: null,
@@ -306,8 +408,6 @@ export class ArenaModifierSystem {
               combo,
               color: target.color,
             });
-          } else {
-            this.bus.emit('SCORE_CHANGED', { score: points, combo });
           }
         }
       }

@@ -11,7 +11,7 @@ let engine: GameEngine;
 
 const hud = new HudController({
   onPrimary: () => engine.handlePrimaryAction(),
-  onRestart: () => engine.startNewGame(),
+  onSecondary: () => engine.startNewGame(),
   onTogglePause: () => engine.togglePause(),
   onToggleMute: () => engine.toggleMute(),
 });

@@ -7,7 +7,11 @@ export type BrickColorKey =
   | 'stone'
   | 'steel'
   | 'bomb'
-  | 'mystery';
+  | 'mystery'
+  | 'shield_brick'
+  | 'blackhole_brick'
+  | 'sacrifice_brick'
+  | 'warden_brick';
 
 export interface BrickPaletteEntry {
   fill: string;
@@ -82,6 +86,26 @@ export const THEME = {
       fill: '#C9963B',
       accent: '#E9C57A',
       shadow: 'rgba(201, 150, 59, 0.3)',
+    },
+    shield_brick: {
+      fill: '#3F6E8C',
+      accent: '#7EB5D6',
+      shadow: 'rgba(63, 110, 140, 0.32)',
+    },
+    blackhole_brick: {
+      fill: '#18181D',
+      accent: '#544669',
+      shadow: 'rgba(24, 24, 29, 0.42)',
+    },
+    sacrifice_brick: {
+      fill: '#8E3B5A',
+      accent: '#C96F8F',
+      shadow: 'rgba(142, 59, 90, 0.34)',
+    },
+    warden_brick: {
+      fill: '#3B7A69',
+      accent: '#7BC2AD',
+      shadow: 'rgba(59, 122, 105, 0.32)',
     },
   } satisfies Record<BrickColorKey, BrickPaletteEntry>,
 } as const;

@@ -44,7 +44,7 @@
       <main class="stage-shell">
         <canvas id="game-canvas"></canvas>
 
-        <!-- 覆蓋層：開始 / 暫停 / 過關 / 結束 -->
+        <!-- 覆蓋層：開始 / 雙軌抽取 / 暫停情報 / 過關 / 結束 -->
         <div class="overlay" id="overlay">
           <div class="overlay-card">
             <p class="overlay-kicker" id="overlay-kicker">MINIMALIST ARCADE</p>
@@ -52,6 +52,8 @@
             <p class="overlay-desc" id="overlay-desc">
               移動滑鼠或使用 ← → / A D 控制檔板，按空白鍵或點擊發球。
             </p>
+            <!-- 動態情報區：雙軌抽取輪盤 / 暫停關卡構成面板 -->
+            <div class="overlay-panel hidden" id="overlay-panel"></div>
             <div class="overlay-actions">
               <button class="primary-btn" id="overlay-primary-btn">START GAME</button>
               <button class="secondary-btn hidden" id="overlay-secondary-btn">RESTART</button>
@@ -67,9 +69,14 @@
           <span class="buff-pill" id="buff-pierce">PIERCE +0</span>
           <span class="buff-pill" id="buff-spread">SPREAD ×1</span>
           <span class="buff-pill" id="buff-burst">BURST ×1</span>
+          <span class="buff-pill" id="buff-bounce">BOUNCE 10</span>
+          <span class="buff-pill hidden" id="buff-wide">WIDE 124</span>
+          <span class="buff-pill hidden" id="buff-ghost">GHOST Lv.0</span>
+          <span class="buff-pill hidden" id="buff-assassin">EXEC Lv.0</span>
+          <span class="buff-pill hidden" id="buff-silence">MUTE Lv.0</span>
         </div>
         <div class="stage-meta-strip" id="stage-modifiers">
-          <span class="threat-badge" id="hud-threat">THREAT 10</span>
+          <span class="threat-badge" id="hud-threat">挑戰等級 10</span>
         </div>
       </footer>
     </div>

@@ -98,9 +98,76 @@ export class JuiceSystem {
       this.spawnFloatingText(x, y - 6, 'BOOM!', THEME.bricks.bomb.fill, 1.25);
     });
 
-    bus.on('PORTAL_WARPED', ({ fromX, fromY, toX, toY }) => {
-      this.spawnShockwave(fromX, fromY, THEME.bricks.slate.fill, 34, 2);
-      this.spawnShockwave(toX, toY, THEME.paddleAccent, 38, 2.2);
+    bus.on('PORTAL_WARPED', ({ fromX, fromY, toX, toY, color }) => {
+      this.spawnShockwave(fromX, fromY, color, 34, 2);
+      this.spawnShockwave(toX, toY, color, 38, 2.2);
+    });
+
+    bus.on('SHIELD_BRICK_ACTIVATED', ({ brick }) => {
+      this.addShake(2.2);
+      this.spawnShockwave(brick.centerX, brick.centerY, THEME.bricks.shield_brick.accent, 38, 2.4);
+      this.spawnFloatingText(brick.centerX, brick.centerY - 6, 'INVINCIBLE', THEME.bricks.shield_brick.fill, 0.95);
+    });
+
+    bus.on('BLACKHOLE_ACTIVATED', ({ brick }) => {
+      this.addShake(3.4);
+      this.spawnShockwave(brick.centerX, brick.centerY, '#544669', 48, 2.8);
+      this.spawnFloatingText(brick.centerX, brick.centerY - 6, 'VOID OPEN', '#18181D', 1.05);
+    });
+
+    bus.on('BLACKHOLE_SWALLOWED', ({ x, y }) => {
+      this.addShake(4.2);
+      this.spawnParticles(x, y, '#18181D', 12);
+      this.spawnShockwave(x, y, '#544669', 36, 2.4);
+      this.spawnFloatingText(x, y - 6, 'SWALLOWED', '#544669', 1.0);
+    });
+
+    bus.on('BLACKHOLE_VANISHED', ({ brick }) => {
+      this.spawnParticles(brick.centerX, brick.centerY, '#544669', 10);
+      this.spawnShockwave(brick.centerX, brick.centerY, '#18181D', 34, 1.8);
+    });
+
+    bus.on('BALL_EXPIRED', ({ x, y }) => {
+      this.spawnParticles(x, y, THEME.inkMuted, 6);
+      this.spawnShockwave(x, y, THEME.inkSoft, 22, 1.4);
+    });
+
+    bus.on('GHOST_ACTIVATED', () => {
+      this.spawnFloatingText(GAME_CONFIG.world.width / 2, 468, 'GHOST PHASE', '#5B8FB9', 1.12);
+    });
+
+    bus.on('BRICK_ASSASSINATED', ({ brick }) => {
+      this.addShake(4.8);
+      this.spawnParticles(brick.centerX, brick.centerY, '#A83333', 14);
+      this.spawnShockwave(brick.centerX, brick.centerY, '#A83333', 56, 2.8);
+      this.spawnFloatingText(brick.centerX, brick.centerY - 8, 'ASSASSINATE!', '#A83333', 1.2);
+    });
+
+    bus.on('BRICK_SILENCED', ({ brick }) => {
+      this.addShake(2.4);
+      this.spawnParticles(brick.centerX, brick.centerY, '#6C667E', 10);
+      this.spawnShockwave(brick.centerX, brick.centerY, '#6C667E', 50, 2.4);
+      this.spawnFloatingText(brick.centerX, brick.centerY - 8, 'SILENCED', '#6C667E', 1.1);
+    });
+
+    bus.on('SACRIFICE_REVIVED', ({ brick, revivedCount }) => {
+      this.addShake(4.0);
+      this.spawnShockwave(brick.centerX, brick.centerY, THEME.bricks.sacrifice_brick.fill, 74, 2.6);
+      this.spawnFloatingText(
+        brick.centerX,
+        brick.centerY - 8,
+        `REVIVE ×${revivedCount}`,
+        THEME.bricks.sacrifice_brick.fill,
+        1.15
+      );
+    });
+
+    bus.on('WARDEN_CAST', ({ brick }) => {
+      this.spawnShockwave(brick.centerX, brick.centerY, THEME.bricks.warden_brick.accent, 66, 2.0);
+    });
+
+    bus.on('WARD_BLOCKED', ({ brick }) => {
+      this.spawnShockwave(brick.centerX, brick.centerY, '#FFFFFF', 26, 2.0);
     });
 
     bus.on('SHIELD_HIT', ({ x, y }) => {

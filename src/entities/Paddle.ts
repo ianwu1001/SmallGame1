@@ -19,12 +19,26 @@ export class Paddle {
     this.y = GAME_CONFIG.world.height - GAME_CONFIG.paddle.yOffsetFromBottom;
   }
 
-  public reset(): void {
-    this.width = GAME_CONFIG.paddle.width;
+  public static getMaxWidth(): number {
+    const playfieldWidth = GAME_CONFIG.world.width - GAME_CONFIG.world.wallPadding * 2;
+    return Math.round(playfieldWidth * GAME_CONFIG.paddle.maxWidthRatioOfPlayfield);
+  }
+
+  public reset(width: number = GAME_CONFIG.paddle.width): void {
+    this.setWidth(width);
     this.x = GAME_CONFIG.world.width / 2;
     this.vx = 0;
     this.recoilY = 0;
     this.hitFlash = 0;
+  }
+
+  public setWidth(nextWidth: number): void {
+    const maxW = Paddle.getMaxWidth();
+    this.width = Math.min(maxW, Math.max(GAME_CONFIG.paddle.width, Math.round(nextWidth)));
+    const halfW = this.width / 2;
+    const minX = GAME_CONFIG.world.wallPadding + halfW;
+    const maxX = GAME_CONFIG.world.width - GAME_CONFIG.world.wallPadding - halfW;
+    this.x = Math.max(minX, Math.min(maxX, this.x));
   }
 
   public update(dt: number, input: InputManager): void {

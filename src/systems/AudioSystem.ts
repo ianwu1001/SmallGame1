@@ -34,6 +34,36 @@ export class AudioSystem {
     bus.on('PORTAL_WARPED', () => {
       this.playTone(440, 880, 0.11, 'sine', 0.1);
     });
+    bus.on('SHIELD_BRICK_ACTIVATED', () => {
+      this.playTone(540, 860, 0.14, 'triangle', 0.12);
+    });
+    bus.on('BLACKHOLE_ACTIVATED', () => {
+      this.playTone(180, 58, 0.28, 'sawtooth', 0.15);
+    });
+    bus.on('BLACKHOLE_SWALLOWED', () => {
+      this.playTone(320, 65, 0.22, 'sine', 0.16);
+    });
+    bus.on('SACRIFICE_REVIVED', () => {
+      this.playArpeggio([330, 392, 494, 587], 0.055);
+    });
+    bus.on('WARDEN_CAST', () => {
+      this.playTone(620, 740, 0.12, 'sine', 0.07);
+    });
+    bus.on('WARD_BLOCKED', () => {
+      this.playTone(840, 680, 0.06, 'sine', 0.1);
+    });
+    bus.on('BALL_EXPIRED', () => {
+      this.playTone(260, 140, 0.09, 'sine', 0.08);
+    });
+    bus.on('GHOST_ACTIVATED', () => {
+      this.playTone(520, 780, 0.16, 'sine', 0.1);
+    });
+    bus.on('BRICK_ASSASSINATED', () => {
+      this.playTone(980, 190, 0.14, 'sawtooth', 0.14);
+    });
+    bus.on('BRICK_SILENCED', () => {
+      this.playTone(640, 320, 0.15, 'triangle', 0.12);
+    });
     bus.on('SHIELD_HIT', () => {
       this.playTone(680, 520, 0.065, 'triangle', 0.1);
     });

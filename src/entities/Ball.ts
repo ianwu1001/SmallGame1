@@ -13,8 +13,9 @@ export class Ball {
   public stuckToPaddle = true;
   public trail: Vec2[] = [];
 
-  // 穿透技能狀態（每次發射或檔板擊球時重新充能）
+  // 穿透與離板碰撞耐力狀態（每次發射或檔板擊球時重新充能）
   public remainingPierce = 0;
+  public remainingBounces: number = GAME_CONFIG.ball.initialMaxBounces;
   public piercingOverlap = new Set<Brick>();
   public portalCooldown = 0; // 避免在傳送門內無限往復
 
@@ -38,6 +39,7 @@ export class Ball {
     this.trail = [];
     this.aimPhase = 0;
     this.remainingPierce = 0;
+    this.remainingBounces = GAME_CONFIG.ball.initialMaxBounces;
     this.piercingOverlap.clear();
     this.portalCooldown = 0;
   }
@@ -47,22 +49,36 @@ export class Ball {
     return -Math.PI / 2 + Math.sin(this.aimPhase) * 0.45;
   }
 
-  public launchAtAngle(angleRad: number, pierceCount: number): void {
+  public launchAtAngle(
+    angleRad: number,
+    pierceCount: number,
+    maxBounces: number = GAME_CONFIG.ball.initialMaxBounces
+  ): void {
     this.vx = Math.cos(angleRad) * this.speed;
     this.vy = Math.sin(angleRad) * this.speed;
     this.stuckToPaddle = false;
     this.remainingPierce = pierceCount;
+    this.remainingBounces = maxBounces;
     this.piercingOverlap.clear();
   }
 
-  public launch(pierceCount = 0): void {
+  public launch(pierceCount = 0, maxBounces: number = GAME_CONFIG.ball.initialMaxBounces): void {
     if (!this.stuckToPaddle) return;
-    this.launchAtAngle(this.getAimAngleRad(), pierceCount);
+    this.launchAtAngle(this.getAimAngleRad(), pierceCount, maxBounces);
   }
 
-  public rechargePierce(pierceCount: number): void {
+  public rechargeOnPaddle(pierceCount: number, maxBounces: number): void {
     this.remainingPierce = pierceCount;
+    this.remainingBounces = maxBounces;
     this.piercingOverlap.clear();
+  }
+
+  /**
+   * 消耗 1 次碰撞耐力；回傳 true 表示次數歸零、球體自動消散（徹底杜絕卡死）
+   */
+  public consumeBounce(): boolean {
+    this.remainingBounces -= 1;
+    return this.remainingBounces <= 0;
   }
 
   public recordTrail(): void {

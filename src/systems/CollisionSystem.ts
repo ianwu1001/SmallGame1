@@ -6,12 +6,13 @@ import type { Paddle } from '../entities/Paddle';
 
 export interface CollisionOutcome {
   ballLost: boolean;
+  ballSwallowed: boolean;
+  ballExpired: boolean;
   brickBrokenCount: number;
 }
 
 /**
- * 負責所有幾何碰撞偵測與物理反彈。
- * 本身不直接處理音效、粒子或 UI，全部透過 EventBus 通知其他系統。
+ * 負責所有幾何碰撞偵測與物理反彈（支援穿透、鋼牆、護盾磚無敵、黑洞吞球、護衛免傷盾）。
  */
 export class CollisionSystem {
   private bus: EventBus;
@@ -24,10 +25,13 @@ export class CollisionSystem {
     ball: Ball,
     paddle: Paddle,
     bricks: Brick[],
-    onBrickBrokenScore: (brick: Brick) => { points: number; combo: number }
+    onBrickBrokenScore: (brick: Brick) => { points: number; combo: number },
+    ghostActive = false
   ): CollisionOutcome {
     const outcome: CollisionOutcome = {
       ballLost: false,
+      ballSwallowed: false,
+      ballExpired: false,
       brickBrokenCount: 0,
     };
 
@@ -40,11 +44,12 @@ export class CollisionSystem {
     const maxX = width - wallPadding - ball.radius;
     const minY = wallPadding + ball.radius;
 
-    // 1. 左右牆壁
+    // 1. 左右牆壁（計入離板碰撞次數，歸零自動消散防卡死）
     if (ball.x < minX) {
       ball.x = minX;
       ball.vx = Math.abs(ball.vx);
       this.bus.emit('WALL_HIT', { x: wallPadding, y: ball.y, normal: { x: 1, y: 0 } });
+      if (this.consumeBallBounce(ball, outcome)) return outcome;
     } else if (ball.x > maxX) {
       ball.x = maxX;
       ball.vx = -Math.abs(ball.vx);
@@ -53,6 +58,7 @@ export class CollisionSystem {
         y: ball.y,
         normal: { x: -1, y: 0 },
       });
+      if (this.consumeBallBounce(ball, outcome)) return outcome;
     }
 
     // 2. 頂部牆壁
@@ -60,6 +66,7 @@ export class CollisionSystem {
       ball.y = minY;
       ball.vy = Math.abs(ball.vy);
       this.bus.emit('WALL_HIT', { x: ball.x, y: wallPadding, normal: { x: 0, y: 1 } });
+      if (this.consumeBallBounce(ball, outcome)) return outcome;
     }
 
     // 3. 底部出界
@@ -68,13 +75,23 @@ export class CollisionSystem {
       return outcome;
     }
 
-    // 4. 球 × 檔板（僅在球往下飛時判定，避免卡板）
-    if (ball.vy > 0 && this.circleIntersectsRect(ball.x, ball.y, ball.radius, paddle.left, paddle.top, paddle.width, paddle.height)) {
+    // 4. 球 × 檔板
+    if (
+      ball.vy > 0 &&
+      this.circleIntersectsRect(
+        ball.x,
+        ball.y,
+        ball.radius,
+        paddle.left,
+        paddle.top,
+        paddle.width,
+        paddle.height
+      )
+    ) {
       const rawRatio = (ball.x - paddle.x) / (paddle.width / 2);
       const hitRatio = Math.max(-1, Math.min(1, rawRatio));
       const maxRad = (GAME_CONFIG.paddle.maxBounceAngleDeg * Math.PI) / 180;
 
-      // 加入一點檔板水平移動帶來的微旋球手感
       const englishOffset = Math.max(-0.18, Math.min(0.18, paddle.vx / 2800));
       const bounceAngle = Math.max(-maxRad, Math.min(maxRad, hitRatio * maxRad + englishOffset));
 
@@ -104,37 +121,75 @@ export class CollisionSystem {
       }
     }
 
-    // 6. 球 × 磚塊（每子步最多處理一顆，支援穿透不反彈）
+    // 6. 球 × 磚塊
     for (const brick of bricks) {
       if (!brick.alive) continue;
       if (ball.piercingOverlap.has(brick)) continue;
 
-      if (!this.circleIntersectsRect(ball.x, ball.y, ball.radius, brick.x, brick.y, brick.width, brick.height)) {
+      // 幽靈狀態：直接穿過「不可阻擋」障礙（不可破壞鋼牆、無敵護盾磚、運作中黑洞磚），不反彈也不扣耐力！
+      if (ghostActive && (brick.indestructible || brick.isInvincibleNow)) {
         continue;
       }
 
-      if (brick.indestructible) {
-        // 不可破壞鋼牆：就算帶穿透也會強制反彈，且不消耗穿透次數
+      if (
+        !this.circleIntersectsRect(
+          ball.x,
+          ball.y,
+          ball.radius,
+          brick.x,
+          brick.y,
+          brick.width,
+          brick.height
+        )
+      ) {
+        continue;
+      }
+
+      const hitResult = brick.applyHit(1, false);
+
+      if (hitResult === 'blackhole_swallow') {
+        outcome.ballSwallowed = true;
+        this.bus.emit('BLACKHOLE_SWALLOWED', { brick, x: ball.x, y: ball.y });
+        return outcome;
+      }
+
+      if (hitResult === 'indestructible' || hitResult === 'invincible_blocked') {
         this.resolveBrickBounce(ball, brick);
-        brick.takeDamage(1);
-        this.bus.emit('BRICK_HIT', {
-          brick,
-          ball,
-          remainingHp: brick.hp,
-        });
+        this.bus.emit('BRICK_HIT', { brick, ball, remainingHp: brick.hp });
+        this.consumeBallBounce(ball, outcome);
         break;
       }
 
+      if (hitResult === 'shield_activated') {
+        this.resolveBrickBounce(ball, brick);
+        this.bus.emit('SHIELD_BRICK_ACTIVATED', { brick });
+        this.consumeBallBounce(ball, outcome);
+        break;
+      }
+
+      if (hitResult === 'blackhole_activated') {
+        this.resolveBrickBounce(ball, brick);
+        this.bus.emit('BLACKHOLE_ACTIVATED', { brick });
+        this.consumeBallBounce(ball, outcome);
+        break;
+      }
+
+      if (hitResult === 'ward_blocked') {
+        this.resolveBrickBounce(ball, brick);
+        this.bus.emit('WARD_BLOCKED', { brick });
+        this.consumeBallBounce(ball, outcome);
+        break;
+      }
+
+      // 一般受傷或擊碎：若球有穿透充能則直接切穿不反彈
       if (ball.remainingPierce > 0) {
-        // 觸發穿透：不反彈，直接貫穿磚塊並扣一次穿透次數
         ball.remainingPierce -= 1;
         ball.piercingOverlap.add(brick);
       } else {
         this.resolveBrickBounce(ball, brick);
       }
 
-      const destroyed = brick.takeDamage(1);
-      if (destroyed) {
+      if (hitResult === 'destroyed') {
         outcome.brickBrokenCount += 1;
         ball.boostSpeed(GAME_CONFIG.ball.speedGainPerBrick);
         const { points, combo } = onBrickBrokenScore(brick);
@@ -145,7 +200,7 @@ export class CollisionSystem {
           combo,
           color: brick.color,
         });
-      } else {
+      } else if (hitResult === 'damaged') {
         this.bus.emit('BRICK_HIT', {
           brick,
           ball,
@@ -153,7 +208,12 @@ export class CollisionSystem {
         });
       }
 
+      this.consumeBallBounce(ball, outcome);
       break;
+    }
+
+    if (outcome.ballExpired) {
+      return outcome;
     }
 
     // 7. 防止球陷入幾乎純水平的死循環
@@ -166,6 +226,15 @@ export class CollisionSystem {
     }
 
     return outcome;
+  }
+
+  private consumeBallBounce(ball: Ball, outcome: CollisionOutcome): boolean {
+    if (ball.consumeBounce()) {
+      outcome.ballExpired = true;
+      this.bus.emit('BALL_EXPIRED', { x: ball.x, y: ball.y });
+      return true;
+    }
+    return false;
   }
 
   private circleIntersectsRect(

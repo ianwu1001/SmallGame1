@@ -17,6 +17,7 @@ export interface RenderState {
   arena: ArenaModifierSystem;
   juice: JuiceSystem;
   buffs: GlobalBuffs;
+  ghostActive: boolean;
   stageLabel: string;
 }
 
@@ -70,7 +71,7 @@ export class MinimalRenderer {
     }
     this.drawPaddle(ctx, state.paddle);
     for (const ball of state.balls) {
-      this.drawBall(ctx, ball);
+      this.drawBall(ctx, ball, state.ghostActive);
     }
     this.drawParticles(ctx, state.juice);
     this.drawFloatingTexts(ctx, state.juice);
@@ -173,29 +174,22 @@ export class MinimalRenderer {
       this.roundRect(ctx, -hw + 1.5, -hh + 1, brick.width - 3, highlightH, 1.5);
       ctx.fill();
 
-      // ? 神秘技能磚塊：細緻內框＋呼吸光澤＋依磚高自動縮放的俐落問號
+      const fontSize = Math.max(9, Math.min(12.5, Math.round(brick.height * 0.75)));
+
+      // 各類特殊與惡劣磚塊視覺辨識
       if (brick.isMystery) {
         const pulse = 0.55 + Math.sin(brick.shimmerPhase) * 0.28;
         ctx.strokeStyle = `rgba(246, 243, 236, ${pulse.toFixed(2)})`;
         ctx.lineWidth = 1;
-        this.roundRect(
-          ctx,
-          -hw + 2,
-          -hh + 2,
-          brick.width - 4,
-          brick.height - 4,
-          Math.max(1.5, r - 1.5)
-        );
+        this.roundRect(ctx, -hw + 2, -hh + 2, brick.width - 4, brick.height - 4, Math.max(1.5, r - 1.5));
         ctx.stroke();
 
-        const fontSize = Math.max(9, Math.min(13, Math.round(brick.height * 0.78)));
         ctx.fillStyle = THEME.canvasBg;
         ctx.font = `800 ${fontSize}px "Inter", "Segoe UI", system-ui, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('?', 0, 0.5);
       } else if (brick.indestructible) {
-        // 不可破壞鋼牆：極簡工業對角斜紋＋雙側鉚釘點
         ctx.strokeStyle = 'rgba(246, 243, 236, 0.22)';
         ctx.lineWidth = 1.25;
         ctx.beginPath();
@@ -211,7 +205,6 @@ export class MinimalRenderer {
         ctx.arc(hw - 5, 0, 1.4, 0, Math.PI * 2);
         ctx.fill();
       } else if (brick.isBomb) {
-        // 3×3 炸藥連鎖磚：脈動核心菱形
         const pulse = 0.7 + Math.sin(brick.shimmerPhase) * 0.3;
         const d = Math.max(3.5, Math.min(5.5, brick.height * 0.34));
         ctx.fillStyle = `rgba(246, 243, 236, ${pulse.toFixed(2)})`;
@@ -222,14 +215,98 @@ export class MinimalRenderer {
         ctx.lineTo(-d, 0);
         ctx.closePath();
         ctx.fill();
-      } else if (brick.hp > 1) {
-        // 多血量重裝磚（3HP、5HP、無上限高血量）：直接印出清晰剩餘血量數字！
-        const fontSize = Math.max(9, Math.min(12, Math.round(brick.height * 0.72)));
+      } else if (brick.isShieldBrick) {
+        if (brick.invincibleTimer > 0) {
+          // 無敵啟動中：高亮銀藍護盾光框 + 剩餘秒數
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 2;
+          this.roundRect(ctx, -hw - 1, -hh - 1, brick.width + 2, brick.height + 2, r + 1);
+          ctx.stroke();
+
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = `800 ${Math.max(8.5, fontSize - 1)}px "Inter", "Segoe UI", system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(`${brick.invincibleTimer.toFixed(1)}s`, 0, 0.5);
+        } else {
+          // 待機狀態：極簡盾形標記（若多血同時印數字）
+          ctx.strokeStyle = 'rgba(246, 243, 236, 0.85)';
+          ctx.lineWidth = 1.4;
+          this.roundRect(ctx, -hw + 3, -hh + 2.5, brick.width - 6, brick.height - 5, 2.5);
+          ctx.stroke();
+          ctx.fillStyle = THEME.canvasBg;
+          ctx.font = `800 ${Math.max(8.5, fontSize - 1)}px "Inter", "Segoe UI", system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(brick.hp > 1 ? `S${brick.hp}` : 'S', 0, 0.5);
+        }
+      } else if (brick.isBlackholeBrick) {
+        if (brick.blackholeActive) {
+          // 黑洞吞噬中：旋轉紫色吸力環 + 倒數秒數
+          const pulse = 0.65 + Math.sin(brick.shimmerPhase) * 0.35;
+          ctx.strokeStyle = `rgba(179, 136, 235, ${pulse.toFixed(2)})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.max(hh + 3, 9), brick.shimmerPhase, brick.shimmerPhase + Math.PI * 1.5);
+          ctx.stroke();
+
+          ctx.fillStyle = '#E7D8FF';
+          ctx.font = `800 ${Math.max(8.5, fontSize - 1)}px "Inter", "Segoe UI", system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(`${brick.blackholeTimer.toFixed(1)}s`, 0, 0.5);
+        } else {
+          // 未觸發黑洞磚：空心暗紫核心圈
+          ctx.strokeStyle = 'rgba(210, 185, 245, 0.85)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.max(3, Math.min(4.8, brick.height * 0.28)), 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else if (brick.isSacrificeBrick) {
+        // 祭品磚：十字復活紋章
+        const s = Math.max(3.2, Math.min(5, brick.height * 0.3));
+        ctx.strokeStyle = 'rgba(246, 243, 236, 0.92)';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(-s, 0);
+        ctx.lineTo(s, 0);
+        ctx.moveTo(0, -s);
+        ctx.lineTo(0, s);
+        ctx.stroke();
+      } else if (brick.isWardenBrick) {
+        // 護衛磚：底部 5/4/3 秒即時蓄力進度條 + 中央 W 記號
+        const chargeRatio = Math.min(1, brick.wardenTimer / brick.wardenInterval);
+        ctx.fillStyle = 'rgba(246, 243, 236, 0.9)';
+        this.roundRect(
+          ctx,
+          -hw + 2,
+          hh - 3.2,
+          Math.max(2, (brick.width - 4) * chargeRatio),
+          2.2,
+          1
+        );
+        ctx.fill();
+
         ctx.fillStyle = THEME.canvasBg;
-        ctx.font = `800 ${fontSize}px "Inter", "Segoe UI", system-ui, sans-serif`;
+        ctx.font = `800 ${Math.max(8.5, fontSize - 1)}px "Inter", "Segoe UI", system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(brick.hp > 1 ? `+${brick.hp}` : '+', 0, -0.5);
+      } else if (brick.hp > 1) {
+        ctx.fillStyle = THEME.canvasBg;
+        ctx.font = `800 ${Math.max(9, Math.min(12, Math.round(brick.height * 0.72)))}px "Inter", "Segoe UI", system-ui, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(String(brick.hp), 0, 0.5);
+      }
+
+      // 受到護衛磚保護的免傷護盾外框（任何活磚只要有 wardShields > 0 皆顯示清晰白色護盾層）
+      if (brick.wardShields > 0) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+        ctx.lineWidth = 2;
+        this.roundRect(ctx, -hw - 1, -hh - 1, brick.width + 2, brick.height + 2, r + 1);
+        ctx.stroke();
       }
 
       ctx.restore();
@@ -275,22 +352,31 @@ export class MinimalRenderer {
     const { width, wallPadding } = GAME_CONFIG.world;
     const y = arena.dangerLineY;
     const progress = 1 - Math.max(0, arena.pressTimer / arena.pressInterval);
+    const lethal = arena.pressLevel >= 3;
 
     ctx.save();
-    // 警戒虛線
-    ctx.strokeStyle = 'rgba(196, 69, 54, 0.32)';
-    ctx.lineWidth = 1.5;
+    // 警戒虛線（Lv.3 滿層全滅模式更醒目）
+    ctx.strokeStyle = lethal ? 'rgba(196, 69, 54, 0.72)' : 'rgba(196, 69, 54, 0.34)';
+    ctx.lineWidth = lethal ? 2 : 1.5;
     ctx.setLineDash([6, 6]);
     ctx.beginPath();
     ctx.moveTo(wallPadding + 8, y);
     ctx.lineTo(width - wallPadding - 8, y);
     ctx.stroke();
 
+    if (lethal) {
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(196, 69, 54, 0.85)';
+      ctx.font = '800 9.5px "Inter", "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('LV.3 LETHAL LINE', width - wallPadding - 12, y - 5);
+    }
+
     // 下壓倒數進度條（在場地最頂端細緻呈現）
     ctx.setLineDash([]);
     const barW = (width - wallPadding * 2 - 28) * progress;
-    ctx.fillStyle = 'rgba(196, 69, 54, 0.55)';
-    this.roundRect(ctx, wallPadding + 14, wallPadding + 6, Math.max(4, barW), 3, 1.5);
+    ctx.fillStyle = lethal ? 'rgba(196, 69, 54, 0.82)' : 'rgba(196, 69, 54, 0.55)';
+    this.roundRect(ctx, wallPadding + 14, wallPadding + 6, Math.max(4, barW), 3.5, 1.75);
     ctx.fill();
     ctx.restore();
   }
@@ -319,37 +405,42 @@ export class MinimalRenderer {
   }
 
   private drawPortals(ctx: CanvasRenderingContext2D, arena: ArenaModifierSystem): void {
-    if (!arena.portals) return;
-    const nodes = [arena.portals.a, arena.portals.b];
+    if (arena.portals.length === 0) return;
 
-    for (const node of nodes) {
-      ctx.save();
-      ctx.translate(node.x, node.y);
+    for (const pair of arena.portals) {
+      const nodes = [pair.a, pair.b];
+      for (const node of nodes) {
+        ctx.save();
+        ctx.translate(node.x, node.y);
 
-      // 外圈慢速旋轉虛線環
-      ctx.rotate(node.phase);
-      ctx.strokeStyle = node.color;
-      ctx.lineWidth = 2.2;
-      ctx.setLineDash([7, 5]);
-      ctx.beginPath();
-      ctx.arc(0, 0, node.radius, 0, Math.PI * 2);
-      ctx.stroke();
+        // 外圈慢速旋轉虛線環（同對同色！）
+        ctx.save();
+        ctx.rotate(node.phase);
+        ctx.strokeStyle = node.color;
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.arc(0, 0, node.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
 
-      // 內圈實心半透核心
-      ctx.setLineDash([]);
-      ctx.globalAlpha = 0.2;
-      ctx.fillStyle = node.color;
-      ctx.beginPath();
-      ctx.arc(0, 0, node.radius - 4, 0, Math.PI * 2);
-      ctx.fill();
+        // 內圈半透實心底
+        ctx.globalAlpha = 0.22;
+        ctx.fillStyle = node.color;
+        ctx.beginPath();
+        ctx.arc(0, 0, node.radius - 3.5, 0, Math.PI * 2);
+        ctx.fill();
 
-      ctx.globalAlpha = 0.9;
-      ctx.fillStyle = node.color;
-      ctx.beginPath();
-      ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
-      ctx.fill();
+        // 中央成對編號（1 / 2 / 3，與顏色雙重對應！）
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = node.color;
+        ctx.font = '800 10.5px "Inter", "Segoe UI", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(node.pairNumber), 0, 0.5);
 
-      ctx.restore();
+        ctx.restore();
+      }
     }
   }
 
@@ -469,11 +560,26 @@ export class MinimalRenderer {
     ctx.restore();
   }
 
-  private drawBall(ctx: CanvasRenderingContext2D, ball: Ball): void {
+  private drawBall(ctx: CanvasRenderingContext2D, ball: Ball, ghostActive: boolean): void {
     ctx.save();
 
+    // 幽靈狀態啟動（1 秒）：冰青色半透虛影＋外光暈，直覺顯示正穿透不可阻擋障礙！
+    if (ghostActive && !ball.stuckToPaddle) {
+      ctx.globalAlpha = 0.72;
+      ctx.strokeStyle = 'rgba(91, 143, 185, 0.95)';
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.arc(ball.x, ball.y, ball.radius + 4.2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (!ball.stuckToPaddle && ball.remainingBounces <= 2) {
+      // 碰撞次數剩下最後 2 次時微微半透，直覺提醒即將消散（回檔板即補滿）
+      ctx.globalAlpha = ball.remainingBounces === 1 ? 0.55 : 0.78;
+    }
+
     // 若球帶有穿透充能，外層顯示細緻陶橘光環提示「貫穿模式」
-    if (ball.remainingPierce > 0 && !ball.stuckToPaddle) {
+    if (!ghostActive && ball.remainingPierce > 0 && !ball.stuckToPaddle) {
       ctx.strokeStyle = 'rgba(217, 107, 82, 0.8)';
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -488,7 +594,12 @@ export class MinimalRenderer {
     ctx.fill();
 
     // 球體主圓
-    ctx.fillStyle = ball.remainingPierce > 0 && !ball.stuckToPaddle ? THEME.paddleAccent : THEME.ballFill;
+    ctx.fillStyle =
+      ghostActive && !ball.stuckToPaddle
+        ? '#5B8FB9'
+        : ball.remainingPierce > 0 && !ball.stuckToPaddle
+          ? THEME.paddleAccent
+          : THEME.ballFill;
     ctx.beginPath();
     ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
     ctx.fill();

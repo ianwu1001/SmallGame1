@@ -1,7 +1,11 @@
-import { DIRECTOR_CONFIG } from '../config/directorConfig';
+import {
+  DIRECTOR_CONFIG,
+  type ArenaModifierId,
+  type HazardBrickId,
+} from '../config/directorConfig';
 import { GAME_CONFIG } from '../config/gameConfig';
 import { Ball } from '../entities/Ball';
-import { Brick } from '../entities/Brick';
+import { Brick, type BrickKind } from '../entities/Brick';
 import { Paddle } from '../entities/Paddle';
 import type { PowerUp } from '../entities/PowerUp';
 import { MinimalRenderer } from '../render/MinimalRenderer';
@@ -13,7 +17,15 @@ import { LevelDirector, type GeneratedStage } from '../systems/LevelDirector';
 import { PowerUpSystem } from '../systems/PowerUpSystem';
 import { EventBus } from './EventBus';
 import { InputManager } from './InputManager';
-import type { GameState, GlobalBuffs, HudSnapshot } from './types';
+import type {
+  BrickCompositionEntry,
+  GameState,
+  GlobalBuffs,
+  HazardLevelMap,
+  HudSnapshot,
+  ModifierLevelMap,
+  UnlockRollAward,
+} from './types';
 
 const HIGH_SCORE_KEY = 'mono_break_high_score_v1';
 
@@ -23,25 +35,60 @@ interface PendingBurstVolley {
   angles: number[];
 }
 
+interface StageEntrySnapshot {
+  stageNumber: number;
+  lives: number;
+  score: number;
+  buffs: GlobalBuffs;
+  stageBlueprint: GeneratedStage;
+}
+
+const BRICK_KIND_LABELS: Record<BrickKind, string> = {
+  normal: '一般／重裝磚',
+  mystery: '? 神秘技能磚',
+  bomb: '炸藥連鎖磚',
+  indestructible: '不可破壞磚',
+  shield_brick: '護盾磚',
+  blackhole_brick: '黑洞磚',
+  sacrifice_brick: '祭品磚',
+  warden_brick: '護衛磚',
+};
+
 export class GameEngine {
   public readonly bus = new EventBus();
   public timeScale = 1;
 
   private state: GameState = 'TITLE';
-  private stageNumber = 1; // 無限遞增關卡編號（1, 2, 3, ... 上不封頂）
+  private stageNumber = 1;
+  private challengeLevel: number = DIRECTOR_CONFIG.initialChallengeLevel;
+  private modifierLevels: ModifierLevelMap = {};
+  private hazardLevels: HazardLevelMap = {};
   private currentStage!: GeneratedStage;
+  private pendingUnlock: UnlockRollAward | null = null;
+  private entrySnapshot: StageEntrySnapshot | null = null;
+
   private score = 0;
   private highScore = 0;
   private combo = 0;
-  private lifeHitCount = 0; // 同一條命內的檔板擊打次數（上限 5 層，掉命重置）
+  private lifeHitCount = 0;
   private lives: number = GAME_CONFIG.rules.startingLives;
 
-  // 全局永久增益：跨關卡、跨生命持續累積，直到開新局才重置
   private buffs: GlobalBuffs = {
     pierceCount: 0,
     spreadCount: 1,
     burstCount: 1,
+    maxBounces: GAME_CONFIG.ball.initialMaxBounces,
+    paddleWidth: GAME_CONFIG.paddle.width,
+    ghostLevel: 0,
+    assassinateLevel: 0,
+    silenceLevel: 0,
   };
+
+  // 幽靈狀態計時器 & 單命暗殺/沉默擊殺計數（掉命歸零）
+  private ghostCooldownTimer = 0;
+  private ghostActiveTimer = 0;
+  private assassinateKillCounter = 0;
+  private silenceKillCounter = 0;
 
   private paddle: Paddle;
   private balls: Ball[] = [];
@@ -73,7 +120,7 @@ export class GameEngine {
     this.collision = new CollisionSystem(this.bus);
     this.juice = new JuiceSystem(this.bus);
     this.audio = new AudioSystem(this.bus);
-    this.powerUps = new PowerUpSystem(this.bus);
+    this.powerUps = new PowerUpSystem(this.bus, () => this.buffs);
     this.renderer = new MinimalRenderer(canvas);
 
     this.input = new InputManager(canvas, {
@@ -81,7 +128,7 @@ export class GameEngine {
       onTogglePause: () => this.togglePause(),
       onRestart: () => {
         if (this.state !== 'TITLE') {
-          this.startNewGame();
+          this.retryCurrentStage();
         }
       },
       onToggleMute: () => this.toggleMute(),
@@ -92,7 +139,7 @@ export class GameEngine {
         this.lifeHitCount += 1;
       }
       ball.setSpeed(this.getSpeedForHitCount(this.lifeHitCount));
-      ball.rechargePierce(this.buffs.pierceCount);
+      ball.rechargeOnPaddle(this.buffs.pierceCount, this.buffs.maxBounces);
 
       if (GAME_CONFIG.rules.comboResetOnPaddleHit && this.combo > 0) {
         this.combo = 0;
@@ -101,7 +148,12 @@ export class GameEngine {
       this.emitHud();
     });
 
-    this.loadStage(1);
+    // 單命內累計擊殺：驅動「暗殺」與「沉默」被動技能
+    this.bus.on('BRICK_BROKEN', () => {
+      this.onBrickDestroyedInLife();
+    });
+
+    this.prepareStage(1, DIRECTOR_CONFIG.initialChallengeLevel, false);
     this.emitHud();
     this.startLoop();
   }
@@ -112,16 +164,78 @@ export class GameEngine {
     this.combo = 0;
     this.lifeHitCount = 0;
     this.lives = GAME_CONFIG.rules.startingLives;
+    this.modifierLevels = {};
+    this.hazardLevels = {};
+    this.pendingUnlock = null;
     this.buffs = {
       pierceCount: 0,
       spreadCount: 1,
       burstCount: 1,
+      maxBounces: GAME_CONFIG.ball.initialMaxBounces,
+      paddleWidth: GAME_CONFIG.paddle.width,
+      ghostLevel: 0,
+      assassinateLevel: 0,
+      silenceLevel: 0,
     };
+    this.ghostCooldownTimer = 0;
+    this.ghostActiveTimer = 0;
+    this.assassinateKillCounter = 0;
+    this.silenceKillCounter = 0;
     this.pendingBursts = [];
     this.juice.clear();
     this.powerUps.clear();
     this.arena.clearTransient();
-    this.loadStage(1);
+
+    this.prepareStage(1, DIRECTOR_CONFIG.initialChallengeLevel, true);
+    this.setState('PLAYING');
+  }
+
+  /**
+   * 死亡後以「首次進入該關卡時的全盛狀態 + 原關卡佈局參數」重新挑戰本關！
+   */
+  public retryCurrentStage(): void {
+    if (!this.entrySnapshot) {
+      this.startNewGame();
+      return;
+    }
+
+    this.audio.unlock();
+    const snap = this.entrySnapshot;
+    this.stageNumber = snap.stageNumber;
+    this.lives = snap.lives;
+    this.score = snap.score;
+    this.buffs = { ...snap.buffs };
+    this.combo = 0;
+    this.lifeHitCount = 0;
+    this.assassinateKillCounter = 0;
+    this.silenceKillCounter = 0;
+    this.ghostActiveTimer = 0;
+    this.ghostCooldownTimer =
+      this.buffs.ghostLevel > 0
+        ? GAME_CONFIG.skills.ghostCooldownByLevel[this.buffs.ghostLevel - 1]
+        : 0;
+    this.pendingUnlock = null;
+    this.pendingBursts = [];
+    this.juice.clear();
+    this.powerUps.clear();
+    this.arena.clearTransient();
+
+    this.currentStage = snap.stageBlueprint;
+    this.challengeLevel = snap.stageBlueprint.challengeLevel;
+    this.modifierLevels = { ...snap.stageBlueprint.modifierLevels };
+    this.hazardLevels = { ...snap.stageBlueprint.hazardLevels };
+
+    this.paddle.reset(this.buffs.paddleWidth);
+    const freshBall = new Ball(this.paddle, this.stageNumber - 1);
+    freshBall.resetOnPaddle(this.paddle, this.stageNumber - 1, GAME_CONFIG.ball.baseSpeed);
+    this.balls = [freshBall];
+    this.bricks = this.director.cloneStageBricks(snap.stageBlueprint);
+
+    this.arena.configure(
+      this.currentStage.modifierLevels,
+      this.stageNumber,
+      this.currentStage.maxBrickHp
+    );
     this.setState('PLAYING');
   }
 
@@ -132,7 +246,39 @@ export class GameEngine {
     this.juice.clear();
     this.powerUps.clear();
     this.arena.clearTransient();
-    this.loadStage(this.stageNumber + 1);
+
+    const nextStageNum = this.stageNumber + 1;
+    const nextChallenge = DIRECTOR_CONFIG.rollNextChallengeLevel(this.challengeLevel);
+
+    // 檢查是否觸發每 3 關的永久雙軌解鎖抽取（Stage 3, 6, 9...）
+    const unlock = this.director.rollStageUnlocks(
+      nextStageNum,
+      this.modifierLevels,
+      this.hazardLevels
+    );
+
+    if (unlock) {
+      if (unlock.modifierUnlock) {
+        this.modifierLevels[unlock.modifierUnlock.id] = unlock.modifierUnlock.newLevel;
+      }
+      if (unlock.hazardUnlock) {
+        this.hazardLevels[unlock.hazardUnlock.id] = unlock.hazardUnlock.newLevel;
+      }
+      this.pendingUnlock = unlock;
+      this.prepareStage(nextStageNum, nextChallenge, true);
+      this.setState('UNLOCK_ROLL');
+      return;
+    }
+
+    this.pendingUnlock = null;
+    this.prepareStage(nextStageNum, nextChallenge, true);
+    this.setState('PLAYING');
+  }
+
+  public confirmUnlockAndPlay(): void {
+    if (this.state !== 'UNLOCK_ROLL') return;
+    this.audio.unlock();
+    this.pendingUnlock = null;
     this.setState('PLAYING');
   }
 
@@ -151,12 +297,20 @@ export class GameEngine {
 
   public handlePrimaryAction(): void {
     this.audio.unlock();
-    if (this.state === 'TITLE' || this.state === 'GAME_OVER' || this.state === 'VICTORY') {
+    if (this.state === 'TITLE' || this.state === 'VICTORY') {
       this.startNewGame();
+      return;
+    }
+    if (this.state === 'GAME_OVER') {
+      this.retryCurrentStage();
       return;
     }
     if (this.state === 'STAGE_CLEAR') {
       this.nextStage();
+      return;
+    }
+    if (this.state === 'UNLOCK_ROLL') {
+      this.confirmUnlockAndPlay();
       return;
     }
     if (this.state === 'PAUSED') {
@@ -177,6 +331,39 @@ export class GameEngine {
     this.bus.clear();
   }
 
+  private prepareStage(stageNumber: number, challengeLevel: number, captureSnapshot: boolean): void {
+    this.stageNumber = stageNumber;
+    this.challengeLevel = challengeLevel;
+    this.currentStage = this.director.generateStage({
+      stageNumber,
+      challengeLevel,
+      modifierLevels: this.modifierLevels,
+      hazardLevels: this.hazardLevels,
+    });
+
+    this.paddle.reset(this.buffs.paddleWidth);
+    const ball = new Ball(this.paddle, stageNumber - 1);
+    ball.resetOnPaddle(this.paddle, stageNumber - 1, this.getSpeedForHitCount(this.lifeHitCount));
+    this.balls = [ball];
+    this.bricks = this.director.cloneStageBricks(this.currentStage);
+
+    this.arena.configure(
+      this.currentStage.modifierLevels,
+      stageNumber,
+      this.currentStage.maxBrickHp
+    );
+
+    if (captureSnapshot) {
+      this.entrySnapshot = {
+        stageNumber,
+        lives: this.lives,
+        score: this.score,
+        buffs: { ...this.buffs },
+        stageBlueprint: this.currentStage,
+      };
+    }
+  }
+
   private launchFromPaddle(leadBall: Ball): void {
     const spreadCount = Math.max(1, this.buffs.spreadCount);
     const burstCount = Math.max(1, this.buffs.burstCount);
@@ -194,7 +381,7 @@ export class GameEngine {
     }
 
     leadBall.speed = speed;
-    leadBall.launchAtAngle(angles[0], this.buffs.pierceCount);
+    leadBall.launchAtAngle(angles[0], this.buffs.pierceCount, this.buffs.maxBounces);
     this.bus.emit('BALL_LAUNCHED', { ball: leadBall });
 
     for (let i = 1; i < angles.length; i++) {
@@ -216,7 +403,7 @@ export class GameEngine {
     }
     const ball = new Ball(this.paddle, this.stageNumber - 1);
     ball.resetOnPaddle(this.paddle, this.stageNumber - 1, speed);
-    ball.launchAtAngle(angleRad, this.buffs.pierceCount);
+    ball.launchAtAngle(angleRad, this.buffs.pierceCount, this.buffs.maxBounces);
     this.balls.push(ball);
     return ball;
   }
@@ -269,7 +456,10 @@ export class GameEngine {
     }
 
     if (item.type === 'skill' && item.skillId === 'spread_ball') {
-      this.buffs.spreadCount += 1;
+      this.buffs.spreadCount = Math.min(
+        GAME_CONFIG.ball.maxSpreadCount,
+        this.buffs.spreadCount + 1
+      );
       if (this.balls.some((b) => !b.stuckToPaddle)) {
         const angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.65;
         this.spawnLaunchedBall(angle, this.getSpeedForHitCount(this.lifeHitCount));
@@ -279,7 +469,7 @@ export class GameEngine {
     }
 
     if (item.type === 'skill' && item.skillId === 'burst_ball') {
-      this.buffs.burstCount += 1;
+      this.buffs.burstCount = Math.min(GAME_CONFIG.ball.maxBurstCount, this.buffs.burstCount + 1);
       if (this.balls.some((b) => !b.stuckToPaddle)) {
         const angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.25;
         const speed = this.getSpeedForHitCount(this.lifeHitCount);
@@ -297,24 +487,125 @@ export class GameEngine {
       return { lives: this.lives, buffs: { ...this.buffs } };
     }
 
+    if (item.type === 'skill' && item.skillId === 'bounce_cap') {
+      const step = GAME_CONFIG.ball.bounceUpgradeStep;
+      this.buffs.maxBounces += step;
+      for (const ball of this.balls) {
+        if (!ball.stuckToPaddle) {
+          ball.remainingBounces += step;
+        }
+      }
+      this.emitHud();
+      return { lives: this.lives, buffs: { ...this.buffs } };
+    }
+
+    if (item.type === 'skill' && item.skillId === 'paddle_width') {
+      const nextWidth = Math.min(
+        Paddle.getMaxWidth(),
+        Math.round(this.buffs.paddleWidth * GAME_CONFIG.paddle.widthGrowthMultiplier)
+      );
+      this.buffs.paddleWidth = nextWidth;
+      this.paddle.setWidth(nextWidth);
+      this.emitHud();
+      return { lives: this.lives, buffs: { ...this.buffs } };
+    }
+
+    if (item.type === 'skill' && item.skillId === 'ghost_mode') {
+      const wasZero = this.buffs.ghostLevel === 0;
+      this.buffs.ghostLevel = Math.min(
+        GAME_CONFIG.skills.ghostMaxLevel,
+        this.buffs.ghostLevel + 1
+      );
+      const cd = GAME_CONFIG.skills.ghostCooldownByLevel[this.buffs.ghostLevel - 1];
+      if (wasZero) {
+        // 首次拿到幽靈直接啟動 1 秒體驗，之後進入冷卻循環
+        this.ghostActiveTimer = GAME_CONFIG.skills.ghostDurationSec;
+        this.ghostCooldownTimer = cd;
+        this.bus.emit('GHOST_ACTIVATED', { durationSec: this.ghostActiveTimer });
+      } else {
+        this.ghostCooldownTimer = Math.min(this.ghostCooldownTimer, cd);
+      }
+      this.emitHud();
+      return { lives: this.lives, buffs: { ...this.buffs } };
+    }
+
+    if (item.type === 'skill' && item.skillId === 'assassinate') {
+      this.buffs.assassinateLevel = Math.min(
+        GAME_CONFIG.skills.assassinateMaxLevel,
+        this.buffs.assassinateLevel + 1
+      );
+      this.emitHud();
+      return { lives: this.lives, buffs: { ...this.buffs } };
+    }
+
+    if (item.type === 'skill' && item.skillId === 'silence') {
+      this.buffs.silenceLevel = Math.min(
+        GAME_CONFIG.skills.silenceMaxLevel,
+        this.buffs.silenceLevel + 1
+      );
+      this.emitHud();
+      return { lives: this.lives, buffs: { ...this.buffs } };
+    }
+
     return { lives: this.lives, buffs: { ...this.buffs } };
   }
 
-  private loadStage(stageNumber: number): void {
-    this.stageNumber = stageNumber;
-    this.currentStage = this.director.generateStage(stageNumber);
-    this.paddle.reset();
+  private onBrickDestroyedInLife(): void {
+    // 1. 暗殺：單命每消滅 50 / 30 / 20 個磚塊，隨機直接抹殺場上 1 顆磚塊（含不可破壞，不觸發技能）
+    if (this.buffs.assassinateLevel > 0) {
+      this.assassinateKillCounter += 1;
+      const threshold =
+        GAME_CONFIG.skills.assassinateKillsByLevel[this.buffs.assassinateLevel - 1];
+      if (this.assassinateKillCounter >= threshold) {
+        const aliveBricks = this.bricks.filter((b) => b.alive);
+        if (aliveBricks.length > 0) {
+          this.assassinateKillCounter -= threshold;
+          const victim = aliveBricks[Math.floor(Math.random() * aliveBricks.length)];
+          victim.assassinate();
+          this.score += Math.max(200, victim.score);
+          this.bus.emit('BRICK_ASSASSINATED', { brick: victim });
+          this.emitHud();
+        }
+      }
+    }
 
-    const ball = new Ball(this.paddle, stageNumber - 1);
-    ball.resetOnPaddle(this.paddle, stageNumber - 1, this.getSpeedForHitCount(this.lifeHitCount));
-    this.balls = [ball];
-    this.bricks = this.currentStage.bricks;
+    // 2. 沉默：單命每消滅 50 / 30 / 20 個磚塊，隨機沉默場上 1 顆惡劣／特殊磚為普通磚塊
+    if (this.buffs.silenceLevel > 0) {
+      this.silenceKillCounter += 1;
+      const threshold = GAME_CONFIG.skills.silenceKillsByLevel[this.buffs.silenceLevel - 1];
+      if (this.silenceKillCounter >= threshold) {
+        const hazardTargets = this.bricks.filter((b) => b.alive && b.isSilenceableHazard);
+        if (hazardTargets.length > 0) {
+          this.silenceKillCounter -= threshold;
+          const target = hazardTargets[Math.floor(Math.random() * hazardTargets.length)];
+          target.silence();
+          this.bus.emit('BRICK_SILENCED', { brick: target });
+          this.emitHud();
+        }
+      }
+    }
+  }
 
-    this.arena.configure(
-      this.currentStage.modifiers,
-      stageNumber,
-      this.currentStage.maxBrickHp
-    );
+  private updateGhostTimer(dt: number): void {
+    if (this.buffs.ghostLevel <= 0) return;
+
+    const wasActive = this.ghostActiveTimer > 0;
+    if (this.ghostActiveTimer > 0) {
+      this.ghostActiveTimer = Math.max(0, this.ghostActiveTimer - dt);
+      if (wasActive && this.ghostActiveTimer === 0) {
+        this.ghostCooldownTimer =
+          GAME_CONFIG.skills.ghostCooldownByLevel[this.buffs.ghostLevel - 1];
+        this.emitHud();
+      }
+      return;
+    }
+
+    this.ghostCooldownTimer -= dt;
+    if (this.ghostCooldownTimer <= 0) {
+      this.ghostActiveTimer = GAME_CONFIG.skills.ghostDurationSec;
+      this.bus.emit('GHOST_ACTIVATED', { durationSec: this.ghostActiveTimer });
+      this.emitHud();
+    }
   }
 
   private getSpeedForHitCount(hits: number): number {
@@ -338,7 +629,6 @@ export class GameEngine {
   };
 
   private hasStageCleared(): boolean {
-    // 不可破壞鋼牆不算清關目標，所有可破壞磚塊歸零即過關！
     return this.bricks.every((b) => !b.alive || b.indestructible);
   }
 
@@ -362,23 +652,39 @@ export class GameEngine {
     }
 
     if (this.state !== 'PLAYING') {
-      if (this.state === 'TITLE') {
-        for (const b of this.bricks) b.update(rawDt);
+      if (this.state === 'TITLE' || this.state === 'UNLOCK_ROLL') {
+        for (const b of this.bricks) b.update(rawDt, false);
       }
       return;
     }
 
     const dt = rawDt * this.timeScale;
     const inHitStop = this.juice.consumeHitStop(rawDt);
-    for (const b of this.bricks) b.update(dt);
+
+    for (const b of this.bricks) {
+      const blackholeVanished = b.update(dt, true);
+      if (blackholeVanished) {
+        this.scoreBrokenBrick(b);
+        this.bus.emit('BLACKHOLE_VANISHED', { brick: b });
+      }
+    }
+
+    if (this.hasStageCleared()) {
+      this.handleStageCleared();
+      return;
+    }
 
     if (inHitStop) return;
 
     this.paddle.update(dt, this.input);
     this.updatePendingBursts(dt);
+    this.updateGhostTimer(dt);
+    const ghostActive = this.ghostActiveTimer > 0;
 
-    // 場地動態機關（護盾、傳送門、倒數下壓、連鎖爆炸）
-    this.arena.update(dt, this.bricks, this.scoreBrokenBrick, () => this.handleWallBreach());
+    // 場地動態機關（護盾、傳送門、倒數下壓、護衛蓄力、祭品復活、連鎖爆炸）
+    this.arena.update(dt, this.bricks, this.scoreBrokenBrick, (instantKill) =>
+      this.handleWallBreach(instantKill)
+    );
     if (this.state !== 'PLAYING') return;
 
     if (this.hasStageCleared()) {
@@ -386,10 +692,8 @@ export class GameEngine {
       return;
     }
 
-    // 掉落道具更新（生命無上限 + 全局永久技能）
     this.powerUps.update(dt, this.paddle, (item) => this.applyPowerUp(item));
 
-    // 多球物理更新 + 各自子步防穿牆
     let lastLostX = this.paddle.x;
 
     for (let i = this.balls.length - 1; i >= 0; i--) {
@@ -403,16 +707,23 @@ export class GameEngine {
       let removed = false;
       for (let step = 0; step < subSteps; step++) {
         ball.update(subDt, this.paddle);
-        this.arena.resolveBallInteractions(ball);
+        const expiredOnShield = this.arena.resolveBallInteractions(ball, ghostActive);
+        if (expiredOnShield) {
+          lastLostX = ball.x;
+          this.balls.splice(i, 1);
+          removed = true;
+          break;
+        }
 
         const outcome = this.collision.resolve(
           ball,
           this.paddle,
           this.bricks,
-          this.scoreBrokenBrick
+          this.scoreBrokenBrick,
+          ghostActive
         );
 
-        if (outcome.ballLost) {
+        if (outcome.ballLost || outcome.ballSwallowed || outcome.ballExpired) {
           lastLostX = ball.x;
           this.balls.splice(i, 1);
           removed = true;
@@ -433,10 +744,19 @@ export class GameEngine {
     }
   }
 
-  private handleWallBreach(): void {
+  private handleWallBreach(instantKill: boolean): void {
+    if (instantKill) {
+      this.lives = 0;
+      this.combo = 0;
+      this.bus.emit('WALL_BREACHED', { remainingLives: 0, instantKill: true });
+      this.bus.emit('GAME_OVER', { score: this.score, highScore: this.highScore });
+      this.setState('GAME_OVER');
+      return;
+    }
+
     this.lives -= 1;
     this.combo = 0;
-    this.bus.emit('WALL_BREACHED', { remainingLives: this.lives });
+    this.bus.emit('WALL_BREACHED', { remainingLives: this.lives, instantKill: false });
     if (this.lives <= 0) {
       this.bus.emit('GAME_OVER', { score: this.score, highScore: this.highScore });
       this.setState('GAME_OVER');
@@ -448,7 +768,9 @@ export class GameEngine {
   private handleLifeLost(lostX: number): void {
     this.lives -= 1;
     this.combo = 0;
-    this.lifeHitCount = 0; // 掉命時球速重置，全局技能 buffs 完整保留
+    this.lifeHitCount = 0;
+    this.assassinateKillCounter = 0; // 暗殺與沉默皆為「單命內」累計，掉命歸零
+    this.silenceKillCounter = 0;
     this.pendingBursts = [];
     this.powerUps.clear();
     this.bus.emit('LIFE_LOST', {
@@ -473,14 +795,36 @@ export class GameEngine {
     this.setState('STAGE_CLEAR');
   }
 
+  private getBrickComposition(): BrickCompositionEntry[] {
+    const map = new Map<BrickKind, BrickCompositionEntry>();
+    for (const b of this.bricks) {
+      let entry = map.get(b.kind);
+      if (!entry) {
+        const isHazard = b.kind in DIRECTOR_CONFIG.hazards;
+        entry = {
+          kind: b.kind,
+          labelZh: BRICK_KIND_LABELS[b.kind],
+          alive: 0,
+          total: 0,
+          level: isHazard ? this.hazardLevels[b.kind as HazardBrickId] : undefined,
+        };
+        map.set(b.kind, entry);
+      }
+      entry.total += 1;
+      if (b.alive) entry.alive += 1;
+    }
+    return Array.from(map.values());
+  }
+
   private render(): void {
-    const modTags = this.currentStage.modifiers
-      .map((id) => DIRECTOR_CONFIG.modifiers[id].label)
+    const activeMods = (Object.keys(this.modifierLevels) as ArenaModifierId[])
+      .filter((id) => (this.modifierLevels[id] ?? 0) > 0)
+      .map((id) => `${DIRECTOR_CONFIG.modifiers[id].label} Lv.${this.modifierLevels[id]}`)
       .join(' · ');
     const stageStr = String(this.stageNumber).padStart(2, '0');
-    const stageLabel = modTags
-      ? `STAGE ${stageStr} · ${this.currentStage.name} · THREAT ${this.currentStage.difficultyScore} · ${modTags}`
-      : `STAGE ${stageStr} · ${this.currentStage.name} · THREAT ${this.currentStage.difficultyScore}`;
+    const stageLabel = activeMods
+      ? `STAGE ${stageStr} · ${this.currentStage.name} · 挑戰等級 ${this.challengeLevel} · ${activeMods}`
+      : `STAGE ${stageStr} · ${this.currentStage.name} · 挑戰等級 ${this.challengeLevel}`;
 
     this.renderer.render({
       paddle: this.paddle,
@@ -490,6 +834,7 @@ export class GameEngine {
       arena: this.arena,
       juice: this.juice,
       buffs: this.buffs,
+      ghostActive: this.ghostActiveTimer > 0,
       stageLabel,
     });
   }
@@ -508,9 +853,14 @@ export class GameEngine {
       stageNumber: this.stageNumber,
       stageName: this.currentStage.name,
       stageSubtitle: this.currentStage.subtitle,
-      stageDifficulty: this.currentStage.difficultyScore,
-      stageModifiers: [...this.currentStage.modifiers],
+      challengeLevel: this.challengeLevel,
+      modifierLevels: { ...this.modifierLevels },
+      hazardLevels: { ...this.hazardLevels },
       stageMaxBrickHp: this.currentStage.maxBrickHp,
+      brickComposition: this.getBrickComposition(),
+      pendingUnlock: this.pendingUnlock,
+      canRetryStage: this.entrySnapshot !== null,
+      entryLivesSnapshot: this.entrySnapshot?.lives ?? GAME_CONFIG.rules.startingLives,
       score: this.score,
       highScore: this.highScore,
       combo: Math.max(1, this.combo),
@@ -518,6 +868,7 @@ export class GameEngine {
       lifeHitCount: this.lifeHitCount,
       maxSpeedStacks: GAME_CONFIG.ball.maxSpeedStacks,
       buffs: { ...this.buffs },
+      ghostActive: this.ghostActiveTimer > 0,
       lives: this.lives,
       muted: this.audio.muted,
     });
